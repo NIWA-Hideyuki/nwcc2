@@ -1,6 +1,6 @@
 # tiny-pascal 作成手引き書
 
-`example/tiny-pascal/` の tiny-pascal（Pascal サブセット → C コンパイラ）を題材に、nwcc で「小さな言語処理系」をどう設計し、どう書くかを順を追って説明します。文法そのものの完全なリファレンスは `docs/nwcc仕様書.md`、nwcc の基本操作は `docs/nwcc使用手引書.md` を参照してください。
+`example/tiny-pascal/` の tiny-pascal（Pascal サブセット → C コンパイラ）を題材に、nwcc2 で「小さな言語処理系」をどう設計し、どう書くかを順を追って説明します。文法そのものの完全なリファレンスは `docs/nwcc2仕様書.md`、nwcc2 の基本操作は `docs/nwcc2使用手引書.md` を参照してください。
 
 ---
 
@@ -14,8 +14,8 @@
 - [6. 配列サポートの作り方](#6-配列サポートの作り方)
 - [7. 生成 C コードに埋め込むランタイム](#7-生成-c-コードに埋め込むランタイム)
 - [8. 動かして確認する](#8-動かして確認する)
-- [9. nwcc でつまずきやすい点と対処](#9-nwcc-でつまずきやすい点と対処)
-- [10. 新しい nwcc 機能を使った書き換えのヒント](#10-新しい-nwcc-機能を使った書き換えのヒント)
+- [9. nwcc2 でつまずきやすい点と対処](#9-nwcc-でつまずきやすい点と対処)
+- [10. 新しい nwcc2 機能を使った書き換えのヒント](#10-新しい-nwcc-機能を使った書き換えのヒント)
 - [11. 拡張のヒント](#11-拡張のヒント)
 - [12. 関連ファイル](#12-関連ファイル)
 
@@ -29,7 +29,7 @@ tiny-pascal は、`.pas` ファイル（Pascal サブセット）を入力に取
 input.pas --(tiny-pascal)--> input.c --(g++ / cc)--> 実行ファイル
 ```
 
-- 構文解析と C コードの生成は、nwcc が `tiny-pascal.n` から生成したパーサが行います。
+- 構文解析と C コードの生成は、nwcc2 が `tiny-pascal.n` から生成したパーサが行います。
 - 生成されるパーサは `tiny-pascal.c` で、`g++` でコンパイルして `tiny-pascal` 実行ファイルを作ります。
 - 入力の Pascal を直接 C の文へ変換します。AST は作りません（direct codegen）。
 - 生成する C は `stdio.h` などの標準ヘッダと、乱数・sleep・端末入力用の小さなサポート関数を含みます。
@@ -59,7 +59,7 @@ tiny-pascal は次の 2 つの層を組み合わせています。
    - 複雑な字句・構文（宣言、代入先の先読み、Pascal 文字列、配列、文のディスパッチ）を C 関数として実装する。
    - 生成される規則関数（`int Compound(void)` など）を C 側から呼び出すためのプロトタイプもここに書く。
 
-nwcc の文法だけで書ける部分は文法に書き、C の知識が必要な部分（Pascal 独自の文字列エスケープ、配列の添字変換、キーワード先読み）は C ヘルパに寄せると、見通しと保守性が良くなります。
+nwcc2 の文法だけで書ける部分は文法に書き、C の知識が必要な部分（Pascal 独自の文字列エスケープ、配列の添字変換、キーワード先読み）は C ヘルパに寄せると、見通しと保守性が良くなります。
 
 ### 2.2 なぜ AST を作らず直接 C を出すのか
 
@@ -72,7 +72,7 @@ nwcc の文法だけで書ける部分は文法に書き、C の知識が必要�
 
 ```text
 tiny-pascal.n
-   │  nwcc が解析
+   │  nwcc2 が解析
    ▼
 tiny-pascal.c      （パーサ本体 + 先頭アクションの C ヘルパ）
    │  g++ でコンパイル・リンク（nwcclex.c と一緒に）
@@ -91,8 +91,8 @@ input.c            （Pascal プログラムの C 表現）
 
 ```text
 tiny-pascal.n        # 文法定義 + 先頭アクション（C ヘルパ）
-tiny-pascal.c        # nwcc が生成（ビルド時に生成される）
-nwcclex.c / .h       # nwcc 実行時ライブラリのコピー
+tiny-pascal.c        # nwcc2 が生成（ビルド時に生成される）
+nwcclex.c / .h       # nwcc2 実行時ライブラリのコピー
 nwcc.h               # 実行時ヘッダのコピー
 nwcc_rt.h            # 再利用ランタイムのコピー
 hello.pas            # 最小サンプル
@@ -104,7 +104,7 @@ games/               # 生成コンパイラでコンパイルするデモプロ
 `Makefile` の実質的な部分:
 
 ```make
-NWCC = ../../nwcc
+NWCC = ../../nwcc2
 RUNTIME = nwcclex.c
 
 tiny-pascal: tiny-pascal.o nwcclex.o
@@ -131,7 +131,7 @@ test: tiny-pascal
 `make` の流れ:
 
 ```sh
-../../nwcc tiny-pascal.n
+../../nwcc2 tiny-pascal.n
 g++ -c -g tiny-pascal.c -o tiny-pascal.o
 g++ -c -g nwcclex.c -o nwcclex.o
 g++ -o tiny-pascal tiny-pascal.o nwcclex.o
@@ -143,7 +143,7 @@ g++ -o tiny-pascal tiny-pascal.o nwcclex.o
 
 ## 4. 段階的な作り方
 
-新しい言語を nwcc で作るときは、tiny-pascal を次の順序で組み立てると理解しやすいです。
+新しい言語を nwcc2 で作るときは、tiny-pascal を次の順序で組み立てると理解しやすいです。
 
 ### Step 1: 最小の骨格
 
@@ -274,7 +274,7 @@ int Assignment(void);
 int Expr(void);
 ```
 
-`ParseStatement()` などの C 関数から、nwcc が生成する規則関数（`Compound()` 等）を呼ぶために必要です。現在の nwcc は非終端のプロトタイプを先頭アクションの前に自動出力しますが、明示的に書いておいても問題ありません。
+`ParseStatement()` などの C 関数から、nwcc2 が生成する規則関数（`Compound()` 等）を呼ぶために必要です。現在の nwcc2 は非終端のプロトタイプを先頭アクションの前に自動出力しますが、明示的に書いておいても問題ありません。
 
 2. **補助関数のプロトタイプ**
 
@@ -340,7 +340,7 @@ Statement = </ ParseStatement(); /> ;
 
 - `Declarations` は `var` がある場合だけ `ParseDeclarations()` を呼びます。
 - `Compound` は `begin` と `end` を C の `{` / `}` に変換します。`Statement` を `";"` 区切りで繰り返すため、`begin a := 1; b := 2 end` のような並びを扱えます。
-- `Statement` は action-only 規則です。nwcc の action-only 規則は `ErrorFlg` を 0 に戻すため、成功・失敗の判定をしたい場合は C ヘルパ側で `ErrorStop` を呼ぶか、失敗を表すフラグを別に持たせます。
+- `Statement` は action-only 規則です。nwcc2 の action-only 規則は `ErrorFlg` を 0 に戻すため、成功・失敗の判定をしたい場合は C ヘルパ側で `ErrorStop` を呼ぶか、失敗を表すフラグを別に持たせます。
 
 ### 5.4 文の種類
 
@@ -462,7 +462,7 @@ int VarRef(void) {
 }
 ```
 
-ここで `name` に識別子をコピーしているのは、`Expr()` が添字の中を解析するときにグローバルの `TOKEN` を書き換えるからです。`TOKEN` を直接参照したまま `Expr()` を呼ぶと、配列名が壊れます。nwcc で入れ子の式を C ヘルパから呼ぶときの典型的な注意点です。
+ここで `name` に識別子をコピーしているのは、`Expr()` が添字の中を解析するときにグローバルの `TOKEN` を書き換えるからです。`TOKEN` を直接参照したまま `Expr()` を呼ぶと、配列名が壊れます。nwcc2 で入れ子の式を C ヘルパから呼ぶときの典型的な注意点です。
 
 - `PaFind(name)` が NULL の場合は下限を 0 として扱います。
 - 代入先と右辺の両方で同じ `VarRef` を使うため、`a[i]` の変換が一箇所で済みます。
@@ -502,7 +502,7 @@ int PaBound(long* out) {
 
 ## 6. 配列サポートの作り方
 
-配列は tiny-pascal の中でも「nwcc の文法だけでは書きにくい部分を C ヘルパで補う」代表例です。
+配列は tiny-pascal の中でも「nwcc2 の文法だけでは書きにくい部分を C ヘルパで補う」代表例です。
 
 ### 6.1 宣言側
 
@@ -590,7 +590,7 @@ int main(void)
 - `_bk_inkey()`: `select` で非ブロッキングに 1 文字読み、キーがあれば ASCII コード、なければ `-1.0` を返す。
 - `_bk_rng` は `main` の先頭で `time(NULL)` と混ぜて初期化される。
 
-生成 C に埋め込むときの nwcc アクション上の注意:
+生成 C に埋め込むときの nwcc2 アクション上の注意:
 
 1. `fprintf` の書式文字列として C コードを書くので、`%` は `%%` と書く。
 2. `\n` や `\"` はアクション文字列のエスケープとして扱われる。生成 C にバックスラッシュを出したい場合は `\\` と書く。
@@ -747,7 +747,7 @@ make -C games shoot   # shooter
 
 ---
 
-## 9. nwcc でつまずきやすい点と対処
+## 9. nwcc2 でつまずきやすい点と対処
 
 tiny-pascal を実際に作るときに出てくる典型的な落とし穴です。
 
@@ -779,33 +779,33 @@ tiny-pascal を実際に作るときに出てくる典型的な落とし穴で�
 
 - `Factor` では `PNum` を `NUM` より先に置く（`1.5` を `NUM` が `1` で消費しないように）。
 - `ParseStatement` では `writeln` を `write` より先に判定する（`COMP` は単語境界を見るが、先に長いキーワードを確認するのが安全）。
-- 古い nwcc では「連接の 2 番目以降の要素の失敗は即エラー」だったため、first-factor にキーワードや `IsAssignStart()` を置く設計になっています。現在の nwcc はバックトラックしますが、先読みヘルパを使う設計はそのまま有効です。
+- 古い nwcc2 では「連接の 2 番目以降の要素の失敗は即エラー」だったため、first-factor にキーワードや `IsAssignStart()` を置く設計になっています。現在の nwcc2 はバックトラックしますが、先読みヘルパを使う設計はそのまま有効です。
 
 ### 9.5 action-only 規則は常に成功する
 
-`Statement = </ ParseStatement(); /> ;` のようにアクションだけの規則は、nwcc が `ErrorFlg` を 0 に戻すため失敗を返せません。エラーにしたい場合はヘルパ内で `ErrorStop()` を呼びます。
+`Statement = </ ParseStatement(); /> ;` のようにアクションだけの規則は、nwcc2 が `ErrorFlg` を 0 に戻すため失敗を返せません。エラーにしたい場合はヘルパ内で `ErrorStop()` を呼びます。
 
 ### 9.6 生成規則と C ヘルパの相互呼び出し
 
 - 生成規則の関数は `int Name(void)` として定義されます。
-- 先頭アクションの C 関数から生成規則を呼ぶにはプロトタイプが必要です（`tiny-pascal.n` の先頭に列挙されています）。現在の nwcc は非終端のプロトタイプを自動出力するので、新規に書く場合は手動宣言を省けます。
-- C ヘルパを文法の Factor として使う場合（`VarRef` や `PNum`）、nwcc は呼び出し用の `extern int Name();` を生成します。ヘルパは 0 で成功、非 0 で失敗を返す約束にしてください。
+- 先頭アクションの C 関数から生成規則を呼ぶにはプロトタイプが必要です（`tiny-pascal.n` の先頭に列挙されています）。現在の nwcc2 は非終端のプロトタイプを自動出力するので、新規に書く場合は手動宣言を省けます。
+- C ヘルパを文法の Factor として使う場合（`VarRef` や `PNum`）、nwcc2 は呼び出し用の `extern int Name();` を生成します。ヘルパは 0 で成功、非 0 で失敗を返す約束にしてください。
 
 ### 9.7 Pascal 文字列は `STRINGS` では足りない
 
-nwcc の `STRINGS` はクォート文字列を読めますが、Pascal の `''` エスケープや `\e` は解釈しません。tiny-pascal では `ParsePascalString()` を自前で書き、`GetChar()` と `FilePointSave()` / `FilePointResume()` で 1 文字ずつ処理しています。
+nwcc2 の `STRINGS` はクォート文字列を読めますが、Pascal の `''` エスケープや `\e` は解釈しません。tiny-pascal では `ParsePascalString()` を自前で書き、`GetChar()` と `FilePointSave()` / `FilePointResume()` で 1 文字ずつ処理しています。
 
 ### 9.8 生成 C のコンパイル
 
 - 生成 C は `#include <stdio.h>` などを `Program` の最初のアクションで出力しているため、別途ヘッダを足す必要はありません。
-- `g++` でビルドしていますが、C としても通るコードを出力しています。新しい nwcc で `Target C;` を付けると `cc` ビルドを明示できます。
+- `g++` でビルドしていますが、C としても通るコードを出力しています。新しい nwcc2 で `Target C;` を付けると `cc` ビルドを明示できます。
 - `nwcclex.c` を一緒にリンクしないと `NwccMain` などが未定義になります。
 
 ---
 
-## 10. 新しい nwcc 機能を使った書き換えのヒント
+## 10. 新しい nwcc2 機能を使った書き換えのヒント
 
-tiny-pascal は古典的な「先頭アクション + `fprintf` 直接生成」の作例ですが、現在の nwcc の機能を使うとさらに簡潔に書けます。
+tiny-pascal は古典的な「先頭アクション + `fprintf` 直接生成」の作例ですが、現在の nwcc2 の機能を使うとさらに簡潔に書けます。
 
 - **`Target C;`**: 生成コードを C99 コンパイラでビルド可能にし、`nwcclex.c` も C コンパイラでビルドできます。
 - **型付き規則とラベル捕捉**: `Expr : int = ...` のように式の値を返す規則を定義し、`e:Expr` で受け取って AST やコード断片を組み立てられます。
@@ -836,7 +836,7 @@ tiny-pascal をベースに言語を広げるときの作業単位:
    - `ParseStatement` で未知の文に `ErrorStop("unknown statement")` を呼ぶ。
    - 未宣言変数の検出にはシンボルテーブル（名前→型/配列情報）を追加する。
 
-その際は、`example/tiny-pascal/Makefile` の `test` にサンプルを追加し、生成 C のコンパイルと実行結果を照合するようにしてください。詳細な仕様は `example/tiny-pascal/README.md` に、nwcc 自体の機能は `docs/nwcc使用手引書.md` と `docs/nwcc仕様書.md` にまとまっています。
+その際は、`example/tiny-pascal/Makefile` の `test` にサンプルを追加し、生成 C のコンパイルと実行結果を照合するようにしてください。詳細な仕様は `example/tiny-pascal/README.md` に、nwcc2 自体の機能は `docs/nwcc2使用手引書.md` と `docs/nwcc2仕様書.md` にまとまっています。
 
 ---
 
@@ -847,6 +847,6 @@ tiny-pascal をベースに言語を広げるときの作業単位:
 - `example/tiny-pascal/README.md`: 対応 Pascal サブセットと使い方
 - `example/tiny-pascal/hello.pas`: 最小サンプル
 - `example/tiny-pascal/games/`: 生成コンパイラで動かすデモと `shooter.md`
-- `docs/nwcc使用手引書.md`: nwcc の基本的な使い方
-- `docs/nwcc仕様書.md`: 文法・実行時 API・生成コードの完全仕様
+- `docs/nwcc2使用手引書.md`: nwcc2 の基本的な使い方
+- `docs/nwcc2仕様書.md`: 文法・実行時 API・生成コードの完全仕様
 - `nwcc_rt.h`: 共通ランタイム（新しい言語実装で再利用可能）

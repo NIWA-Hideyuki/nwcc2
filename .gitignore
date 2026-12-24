@@ -19,3 +19,4 @@ example/tiny-basic/tests/*
 !example/tiny-basic/tests/*.bas
 !example/tiny-basic/tests/Makefile
 
+/nwcc2

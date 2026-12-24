@@ -1,4 +1,4 @@
-# Tiny Scheme interpreter (nwcc example)
+# Tiny Scheme interpreter (nwcc2 example)
 
 This directory contains a small Scheme interpreter built with nwcc.
 
@@ -47,7 +47,7 @@ make -C games test      # 4 本の出力チェック
 ## Notes
 
 - The interpreter is generated from `tiny-scheme.n` by nwcc.
-- `Program` is a real nwcc EBNF rule: `Program = { datum </ TsEvalTop(); /> } ;`.
+- `Program` is a real nwcc2 EBNF rule: `Program = { datum </ TsEvalTop(); /> } ;`.
   Each rule builds an S-expression `Val*` and `TsEvalTop()` evaluates it,
   the same way `tiny-forth` drives `program()` from its runtime.
 - `ts_parser.c` contains the token matchers and AST-building actions that

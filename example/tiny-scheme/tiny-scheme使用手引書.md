@@ -1,6 +1,6 @@
 # Tiny Scheme 使用手引書
 
-`tiny-scheme` は nwcc で生成された小さな Scheme インタプリタです。単一の `.scm` ファイルを読み込むか、引数なしで REPL を起動し、式を順に評価して標準出力に結果を出力します。
+`tiny-scheme` は nwcc2 で生成された小さな Scheme インタプリタです。単一の `.scm` ファイルを読み込むか、引数なしで REPL を起動し、式を順に評価して標準出力に結果を出力します。
 
 ## 1. ビルド
 
@@ -188,10 +188,10 @@ make
 
 ## 8. 配布物
 
-- `tiny-scheme.n`: nwcc 文法ファイル
+- `tiny-scheme.n`: nwcc2 文法ファイル
 - `ts_runtime.c` / `ts_runtime.h`: ランタイム（評価器・組み込み手続き含む）
 - `ts_parser.c` / `ts_parser.h`: トークンマッチャと AST 構築アクション
-- `nwcclex.c`, `nwcc.h`, `nwcclex.h`, `nwcc_rt.h`: nwcc 生成ランタイム / 再利用ヘッダ
+- `nwcclex.c`, `nwcc.h`, `nwcclex.h`, `nwcc_rt.h`: nwcc2 生成ランタイム / 再利用ヘッダ
 - `Makefile`: ビルドとテスト
 - `hello.scm`, `testall.scm`, `feats.scm`, `inkey.scm`: サンプル / テスト
 - `games/`: ゲームと `shooter.md`

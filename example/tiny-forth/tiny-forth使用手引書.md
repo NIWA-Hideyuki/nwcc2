@@ -22,12 +22,12 @@ tiny-forth を「インストールして、書いて、動かす」ための手
 
 ## 1. tiny-forth とは
 
-tiny-forth は、nwcc (H.Niwa 作のコンパイラ・コンパイラ) の `.n` 文法ファイルから生成される Forth 系の小規模言語です。`tiny-basic` / `tiny-pascal` / `tiny-scheme` と同じく、`example/tiny-forth/` に配置された nwcc のサンプルです。
+tiny-forth は、nwcc2 (H.Niwa 作のコンパイラ・コンパイラ) の `.n` 文法ファイルから生成される Forth 系の小規模言語です。`tiny-basic` / `tiny-pascal` / `tiny-scheme` と同じく、`example/tiny-forth/` に配置された nwcc2 のサンプルです。
 
 tiny-scheme と同様に **REPL つきのインタプリタ** として動作します。
 
 ```
-tiny-forth.n (EBNF)  --(nwcc)-->  パーサ  --(アクション)-->  実行ノード (AST)
+tiny-forth.n (EBNF)  --(nwcc2)-->  パーサ  --(アクション)-->  実行ノード (AST)
                                                           --(tf_runtime.c)-->  実行結果
 ```
 
@@ -47,7 +47,7 @@ tiny-forth.n (EBNF)  --(nwcc)-->  パーサ  --(アクション)-->  実行ノ�
 
 - C++ コンパイラ (`g++` 推奨)
 - `make`
-- このリポジトリの nwcc バイナリ (`../../nwcc` が既定)
+- このリポジトリの nwcc2 バイナリ (`../../nwcc2` が既定)
 
 ### 2.2 ビルド
 
@@ -59,7 +59,7 @@ make
 `make` は次の処理を行います。
 
 ```sh
-../../nwcc tiny-forth.n          # 文法から tiny-forth.c を生成
+../../nwcc2 tiny-forth.n          # 文法から tiny-forth.c を生成
 g++ -c -g tiny-forth.c -o tiny-forth.o
 g++ -c -g nwcclex.c -o nwcclex.o
 g++ -c -g tf_runtime.c -o tf_runtime.o
@@ -683,12 +683,12 @@ diff tests/$base.expected tests/$base.out
 
 ```
 example/tiny-forth/
-├── tiny-forth.n          # nwcc 文法 (EBNF + AST 構築アクション)
-├── tiny-forth.c          # nwcc が生成したパーサ
+├── tiny-forth.n          # nwcc2 文法 (EBNF + AST 構築アクション)
+├── tiny-forth.c          # nwcc2 が生成したパーサ
 ├── tiny-forth            # インタプリタの実行バイナリ
 ├── tf_runtime.c          # 解釈ランタイム (スタック/プリミティブ/REPL)
 ├── tf_runtime.h          # ランタイムの宣言
-├── nwcclex.c             # nwcc ランタイム (生成コードのドライバが REPL を起動)
+├── nwcclex.c             # nwcc2 ランタイム (生成コードのドライバが REPL を起動)
 ├── nwcclex.h
 ├── nwcc.h
 ├── nwcc_rt.h             # 再利用ランタイムのコピー

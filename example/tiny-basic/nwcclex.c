@@ -60,13 +60,175 @@ extern  const char* OutputSuffix;
 
 /* ---- backtracking / lookahead / diagnostics support ---- */
 int	NwccCommitCount = 0;
+int	NwccErrorCount = 0;
 int	NwccTrace = 0;
+int	NwccTraceTokens = 0;
+int	NwccTraceBacktrack = 0;
+int	NwccCoverage = 0;
+int	NwccCheckOnly = 0;
 int	NwccArgc = 0;
 char**	NwccArgv = NULL;
 int	NwccIsRepl = 0;
 long	NwccBestPos = -1;
 char	NwccBestMsg[8192] = {0};
+char	NwccExpected[4096] = {0};
+char	NwccBestRules[512] = {0};
+static int NwccBestOverride = 0;
 char	NwccInputFileName[MAXPATHLEN+1] = {0};
+
+/* ---- source position tracking: pushback buffer, line map, token positions ---- */
+#define NWCC_PUSHBACK_MAX 64
+static int  NwccPushback[NWCC_PUSHBACK_MAX];
+static int  NwccPushbackLen = 0;
+
+long NwccTokPos = 0;
+int  NwccTokLine = 1;
+int  NwccTokCol = 1;
+
+static int   NwccPosEpoch = 0;
+static FILE* NwccLineMapFp = NULL;
+static long  NwccLineMapSize = -1;
+static int   NwccLineMapEpoch = -1;
+static int   NwccLineMapValid = 0;
+static long* NwccLineStarts = NULL;
+static size_t NwccLineCount = 0;
+static size_t NwccLineCap = 0;
+
+static void NwccSnapshotRules(char* out, size_t cap);
+static int NwccRuleStackLen;
+static const char* NwccRuleStack[512];
+static long NwccRulePosStack[512];
+static int NwccRuleHasTok[512];
+static void NwccMarkRuleTokens(long pos);
+
+static void NwccPosInvalidate(void)
+{
+	NwccPosEpoch++;
+	NwccLineMapFp = NULL;
+	NwccLineMapSize = -1;
+	NwccLineMapEpoch = -1;
+	NwccLineMapValid = 0;
+}
+
+static int NwccGetC(void)
+{
+	if (NwccPushbackLen > 0) {
+		return NwccPushback[--NwccPushbackLen];
+	}
+	return fgetc(RdFp);
+}
+
+static void NwccUnGetC(int c)
+{
+	if (c == EOF) return;
+	if (NwccPushbackLen < NWCC_PUSHBACK_MAX) {
+		NwccPushback[NwccPushbackLen++] = c;
+	} else {
+		ungetc(c, RdFp);
+	}
+}
+
+static void NwccLineMapEnsure(void)
+{
+	long cur, sz;
+	int c;
+
+	if (RdFp == NULL) return;
+	cur = ftell(RdFp);
+	if (cur < 0) { NwccLineMapValid = 0; return; }
+	if (NwccLineMapFp == RdFp && NwccLineMapEpoch == NwccPosEpoch) {
+		if (fseek(RdFp, 0, SEEK_END) != 0) { fseek(RdFp, cur, SEEK_SET); NwccLineMapValid = 0; return; }
+		sz = ftell(RdFp);
+		fseek(RdFp, cur, SEEK_SET);
+		if (sz == NwccLineMapSize) { NwccLineMapValid = 1; return; }
+	}
+	if (fseek(RdFp, 0, SEEK_END) != 0) { fseek(RdFp, cur, SEEK_SET); NwccLineMapValid = 0; return; }
+	sz = ftell(RdFp);
+	if (fseek(RdFp, 0, SEEK_SET) != 0) { fseek(RdFp, cur, SEEK_SET); NwccLineMapValid = 0; return; }
+	NwccLineCount = 0;
+	NwccLineMapValid = 0;
+	if (NwccLineStarts == NULL) {
+		NwccLineCap = 64;
+		NwccLineStarts = (long*)malloc(NwccLineCap * sizeof(long));
+		if (NwccLineStarts == NULL) { fseek(RdFp, cur, SEEK_SET); return; }
+	}
+	NwccLineStarts[NwccLineCount++] = 0;
+	for (;;) {
+		c = fgetc(RdFp);
+		if (c == EOF) break;
+		if (c == '\n') {
+			if (NwccLineCount == NwccLineCap) {
+				size_t ncap = NwccLineCap * 2;
+				long* ns = (long*)realloc(NwccLineStarts, ncap * sizeof(long));
+				if (ns == NULL) { fseek(RdFp, cur, SEEK_SET); return; }
+				NwccLineStarts = ns;
+				NwccLineCap = ncap;
+			}
+			NwccLineStarts[NwccLineCount++] = ftell(RdFp);
+		}
+	}
+	fseek(RdFp, cur, SEEK_SET);
+	NwccLineMapFp = RdFp;
+	NwccLineMapSize = sz;
+	NwccLineMapEpoch = NwccPosEpoch;
+	NwccLineMapValid = 1;
+}
+
+void NwccPosLineCol(long pos, int* outline, int* outcol)
+{
+	size_t lo, hi, mid;
+
+	if (outline) *outline = 1;
+	if (outcol) *outcol = 1;
+	if (RdFp == NULL || pos < 0) return;
+	NwccLineMapEnsure();
+	if (!NwccLineMapValid || NwccLineCount == 0) {
+		if (outcol) *outcol = (int)pos + 1;
+		return;
+	}
+	lo = 0;
+	hi = NwccLineCount;
+	while (lo + 1 < hi) {
+		mid = lo + (hi - lo) / 2;
+		if (NwccLineStarts[mid] <= pos) lo = mid;
+		else hi = mid;
+	}
+	if (outline) *outline = (int)lo + 1;
+	if (outcol) *outcol = (int)(pos - NwccLineStarts[lo]) + 1;
+}
+
+void NwccSetTokPos(long pos)
+{
+	NwccTokPos = pos;
+	NwccPosLineCol(pos, &NwccTokLine, &NwccTokCol);
+	NwccMarkRuleTokens(pos);
+}
+
+static void NwccMarkRuleTokens(long pos)
+{
+	int i;
+
+	for (i = 0; i < NwccRuleStackLen && i < 512; i++) {
+		if (!NwccRuleHasTok[i]) {
+			NwccRuleHasTok[i] = 1;
+			NwccRulePosStack[i] = pos;
+		}
+	}
+}
+
+void NwccTraceTok(const char* kind)
+{
+	if (NwccTraceTokens) {
+		fprintf(stderr, "tok %s %s @%d:%d\n", kind, TOKEN, NwccTokLine, NwccTokCol);
+	}
+}
+
+void NwccSourceSwapped(void)
+{
+	NwccPushbackLen = 0;
+	NwccPosInvalidate();
+	NwccRuleStackLen = 0;
+}
 
 void NwccCommit(void)
 {
@@ -76,10 +238,50 @@ void NwccCommit(void)
 void NwccResetErrors(void)
 {
 	NwccBestPos = -1;
+	NwccErrorCount = 0;
 	NwccBestMsg[0] = '\0';
+	NwccExpected[0] = '\0';
+	NwccBestRules[0] = '\0';
+	NwccBestOverride = 0;
 	NwccCommitCount = 0;
 	ErrorFlg = 0;
 	MESG = NULL;
+	NwccPushbackLen = 0;
+	NwccRuleStackLen = 0;
+	NwccPosInvalidate();
+}
+
+static void NwccAppendExpectation(const char* msg)
+{
+	char item[256];
+	size_t n;
+	const char* p;
+	const char* suffix = " is missing";
+	size_t sl = strlen(suffix);
+
+	if (msg == NULL) return;
+	n = strlen(msg);
+	while (n > 0 && (msg[n - 1] == ' ' || msg[n - 1] == '\t')) n--;
+	if (n < sl || strncmp(msg + n - sl, suffix, sl) != 0) return;
+	n -= sl;
+	while (n > 0 && (msg[n - 1] == ' ' || msg[n - 1] == '\t')) n--;
+	if (n == 0 || n >= sizeof(item)) return;
+	memcpy(item, msg, n);
+	item[n] = '\0';
+	if (NwccExpected[0] != '\0') {
+		p = NwccExpected;
+		while (*p) {
+			const char* sep = strchr(p, '\x1f');
+			size_t len = sep ? (size_t)(sep - p) : strlen(p);
+			if (len == n && strncmp(p, item, n) == 0) return;
+			if (!sep) break;
+			p = sep + 1;
+		}
+		if (strlen(NwccExpected) + 1 < sizeof(NwccExpected))
+			strcat(NwccExpected, "\x1f");
+	}
+	if (strlen(NwccExpected) + n < sizeof(NwccExpected))
+		strcat(NwccExpected, item);
 }
 
 void NwccNoteError(const char* msg)
@@ -93,6 +295,12 @@ void NwccNoteError(const char* msg)
 	if (pos > NwccBestPos) {
 		NwccBestPos = pos;
 		snprintf(NwccBestMsg, sizeof(NwccBestMsg), "%s", msg);
+		NwccExpected[0] = '\0';
+		NwccBestOverride = 0;
+		NwccSnapshotRules(NwccBestRules, sizeof(NwccBestRules));
+		NwccAppendExpectation(msg);
+	} else if (pos == NwccBestPos && pos >= 0 && !NwccBestOverride) {
+		NwccAppendExpectation(msg);
 	}
 }
 
@@ -107,13 +315,56 @@ void NwccOverrideError(const char* msg)
 	if (pos >= NwccBestPos) {
 		NwccBestPos = pos;
 		snprintf(NwccBestMsg, sizeof(NwccBestMsg), "%s", msg);
+		NwccExpected[0] = '\0';
+		NwccBestOverride = 1;
+		NwccSnapshotRules(NwccBestRules, sizeof(NwccBestRules));
 	}
 }
 
 const char* NwccGetErrorMsg(void)
 {
+	static char NwccErrCompose[8192];
+
 	if (NwccBestMsg[0] != '\0') {
-		return NwccBestMsg;
+		size_t n = strlen(NwccBestMsg);
+		size_t used = 0;
+		const char* p;
+
+		while (n > 0 && (NwccBestMsg[n - 1] == ' ' || NwccBestMsg[n - 1] == '\t')) n--;
+		if (n >= sizeof(NwccErrCompose)) n = sizeof(NwccErrCompose) - 1;
+		memcpy(NwccErrCompose, NwccBestMsg, n);
+		used = n;
+		NwccErrCompose[used] = '\0';
+		if (strchr(NwccExpected, '\x1f') != NULL) {
+			if (used + 20 < sizeof(NwccErrCompose)) {
+				strcpy(NwccErrCompose + used, " (expected one of: ");
+				used = strlen(NwccErrCompose);
+				p = NwccExpected;
+				while (*p && used + 4 < sizeof(NwccErrCompose)) {
+					const char* sep = strchr(p, '\x1f');
+					size_t len = sep ? (size_t)(sep - p) : strlen(p);
+					if (used + len + 3 >= sizeof(NwccErrCompose)) break;
+					memcpy(NwccErrCompose + used, p, len);
+					used += len;
+					NwccErrCompose[used] = '\0';
+					if (sep != NULL) {
+						strcpy(NwccErrCompose + used, ", ");
+						used += 2;
+					}
+					if (!sep) break;
+					p = sep + 1;
+				}
+				if (used + 2 < sizeof(NwccErrCompose)) {
+					NwccErrCompose[used++] = ')';
+					NwccErrCompose[used] = '\0';
+				}
+			}
+		}
+		if (NwccBestRules[0] != '\0' && used + 12 < sizeof(NwccErrCompose)) {
+			snprintf(NwccErrCompose + used, sizeof(NwccErrCompose) - used,
+			         " [rule: %s]", NwccBestRules);
+		}
+		return NwccErrCompose;
 	}
 	if (MESG != NULL && MESG[0] != '\0') {
 		return MESG;
@@ -171,6 +422,23 @@ void NwccAddBlockComment(const char* start, const char* end)
 char NwccKeywordBuf[NWCC_MAX_KEYWORDS][32];
 int NwccNKeywords = 0;
 
+#define NWCC_MAX_OPERATORS 64
+char NwccOperatorBuf[NWCC_MAX_OPERATORS][16];
+int NwccNOperators = 0;
+
+void NwccAddOperator(const char* s)
+{
+	size_t n;
+
+	if (s == NULL || s[0] == '\0') return;
+	if (NwccNOperators >= NWCC_MAX_OPERATORS) return;
+	n = strlen(s);
+	if (n >= 16) n = 15;
+	memcpy(NwccOperatorBuf[NwccNOperators], s, n);
+	NwccOperatorBuf[NwccNOperators][n] = '\0';
+	NwccNOperators++;
+}
+
 void NwccAddKeyword(const char* s)
 {
 	size_t n;
@@ -221,6 +489,7 @@ void NwccResetLexerConfig(void)
 	NwccNLineComments = 0;
 	NwccNBlockComments = 0;
 	NwccNKeywords = 0;
+	NwccNOperators = 0;
 	NwccSpaceConfigured = 0;
 }
 
@@ -238,12 +507,120 @@ void NwccDepthLeave(void)
 
 void NwccTraceEnter(const char* name)
 {
+	if (NwccRuleStackLen < (int)(sizeof(NwccRuleStack) / sizeof(NwccRuleStack[0]))) {
+		NwccRuleStack[NwccRuleStackLen] = name;
+		NwccRulePosStack[NwccRuleStackLen] = FilePointSave();
+		NwccRuleHasTok[NwccRuleStackLen] = 0;
+		NwccRuleStackLen++;
+	}
+	if (NwccCoverage) NwccCoverCount(name);
 	if (NwccTrace) fprintf(stderr, "> %s\n", name);
 }
 
 void NwccTraceLeave(const char* name)
 {
+	if (NwccRuleStackLen > 0) NwccRuleStackLen--;
 	if (NwccTrace) fprintf(stderr, "< %s\n", name);
+}
+
+static void NwccSnapshotRules(char* out, size_t cap)
+{
+	size_t used = 0;
+	int i, n = 0;
+
+	if (cap == 0) return;
+	out[0] = '\0';
+	for (i = NwccRuleStackLen - 1; i >= 0 && n < 8; i--, n++) {
+		const char* nm = NwccRuleStack[i] ? NwccRuleStack[i] : "?";
+		size_t len = strlen(nm);
+		if (n > 0 && used + 4 < cap) {
+			strcpy(out + used, " <- ");
+			used += 4;
+		}
+		if (used + len >= cap) break;
+		memcpy(out + used, nm, len);
+		used += len;
+		out[used] = '\0';
+	}
+}
+
+const char* NwccRuleName(void)
+{
+	if (NwccRuleStackLen <= 0) return "";
+	return NwccRuleStack[NwccRuleStackLen - 1] ? NwccRuleStack[NwccRuleStackLen - 1] : "";
+}
+
+int NwccRuleLine(void)
+{
+	int line = 1, col = 1;
+	if (NwccRuleStackLen <= 0) return 0;
+	NwccPosLineCol(NwccRulePosStack[NwccRuleStackLen - 1], &line, &col);
+	return line;
+}
+
+int NwccRuleCol(void)
+{
+	int line = 1, col = 1;
+	if (NwccRuleStackLen <= 0) return 0;
+	NwccPosLineCol(NwccRulePosStack[NwccRuleStackLen - 1], &line, &col);
+	return col;
+}
+
+/* ---- coverage tracking ---------------------------------------------------- */
+#define NWCC_COVER_MAX 1024
+static char NwccCoverNames[NWCC_COVER_MAX][64];
+static long NwccCoverHits[NWCC_COVER_MAX];
+static int  NwccCoverN = 0;
+
+void NwccCoverRegister(const char* name)
+{
+	int i;
+
+	if (name == NULL || name[0] == '\0') return;
+	for (i = 0; i < NwccCoverN; i++) {
+		if (strcmp(NwccCoverNames[i], name) == 0) return;
+	}
+	if (NwccCoverN >= NWCC_COVER_MAX) return;
+	snprintf(NwccCoverNames[NwccCoverN], sizeof(NwccCoverNames[0]), "%s", name);
+	NwccCoverHits[NwccCoverN] = 0;
+	NwccCoverN++;
+}
+
+void NwccCoverCount(const char* name)
+{
+	int i;
+
+	if (name == NULL) return;
+	for (i = 0; i < NwccCoverN; i++) {
+		if (strcmp(NwccCoverNames[i], name) == 0) {
+			NwccCoverHits[i]++;
+			return;
+		}
+	}
+}
+
+void NwccCoverDump(void)
+{
+	int i;
+
+	fprintf(stderr, "coverage: %d rules\n", NwccCoverN);
+	for (i = 0; i < NwccCoverN; i++) {
+		fprintf(stderr, "  %-24s %ld\n", NwccCoverNames[i], NwccCoverHits[i]);
+	}
+	fprintf(stderr, "uncovered:");
+	for (i = 0; i < NwccCoverN; i++) {
+		if (NwccCoverHits[i] == 0) fprintf(stderr, " %s", NwccCoverNames[i]);
+	}
+	fprintf(stderr, "\n");
+}
+
+void NwccTraceBacktrackStep(const char* what, long pos)
+{
+	int line = 1, col = 1;
+
+	if (!NwccTraceBacktrack) return;
+	NwccPosLineCol(pos, &line, &col);
+	fprintf(stderr, "backtrack %s @%d:%d\n", what ? what : "?", line, col);
 }
 
 static NwccCtx NwccDefaultCtx = {0};
@@ -301,16 +678,16 @@ static int NwccKeywordAt(const char* kw)
 	if (kw == NULL || kw[0] == '\0') return -1;
 	n = strlen(kw);
 	for (i = 0; i < n; i++) {
-		int c = fgetc(RdFp);
+		int c = NwccGetC();
 		if (c == EOF || tolower((unsigned char)c) != tolower((unsigned char)kw[i]))
 			return -1;
 	}
 	last = (unsigned char)kw[n - 1];
 	if (isalnum(last) || last == '_') {
-		int c = fgetc(RdFp);
+		int c = NwccGetC();
 		if (c != EOF) {
 			if (isalnum((unsigned char)c) || c == '_') return -1;
-			ungetc(c, RdFp);
+			NwccUnGetC(c);
 		}
 	}
 	return 0;
@@ -354,15 +731,15 @@ static int NwccOpAt(const char* op, size_t* out_len)
 	if (op == NULL || op[0] == '\0') return -1;
 	n = strlen(op);
 	for (i = 0; i < n; i++) {
-		int c = fgetc(RdFp);
+		int c = NwccGetC();
 		if (c == EOF || (char)c != op[i]) return -1;
 	}
 	last = (unsigned char)op[n - 1];
 	if (isalnum(last) || last == '_') {
-		int c = fgetc(RdFp);
+		int c = NwccGetC();
 		if (c != EOF) {
 			if (isalnum((unsigned char)c) || c == '_') return -1;
-			ungetc(c, RdFp);
+			NwccUnGetC(c);
 		}
 	}
 	if (out_len != NULL) *out_len = n;
@@ -906,11 +1283,14 @@ double NwccExprEvalRoot(int* err)
 
 long FilePointSave()
 {
-	return ftell(RdFp);
+	long p = ftell(RdFp);
+	if (p < 0) return p;
+	return p - NwccPushbackLen;
 }
 
 void FilePointResume(long tellpt)
 {
+	NwccPushbackLen = 0;
 	fseek(RdFp, tellpt, 0);
 }
 
@@ -931,22 +1311,22 @@ void SkipComment(void)
 			if (n <= 1) { matchedComment = 1; break; }
 			ok = 0;
 			for (k = 1; k < n; k++) {
-				int c2 = fgetc(RdFp);
+				int c2 = NwccGetC();
 				if (c2 == EOF || (char)c2 != m[k]) break;
 				got[k - 1] = (char)c2;
 			}
 			if (k == n) ok = 1;
 			if (ok) { matchedComment = 1; break; }
-			for (k = k - 2; k >= 0; k--) ungetc((unsigned char)got[k], RdFp);
+			for (k = k - 2; k >= 0; k--) NwccUnGetC((unsigned char)got[k]);
 		}
 		if (matchedComment) {
 			int c;
 			for (;;) {
-				c = fgetc(RdFp);
+				c = NwccGetC();
 				if (c == '\n' || c == EOF) break;
 			}
 			if (c == EOF) { Char = EOF; return; }
-			Char = fgetc(RdFp);
+			Char = NwccGetC();
 			if (Char == EOF) return;
 			continue;
 		}
@@ -964,21 +1344,21 @@ void SkipComment(void)
 			} else {
 				ok = 0;
 				for (k = 1; k < n; k++) {
-					int c2 = fgetc(RdFp);
+					int c2 = NwccGetC();
 					if (c2 == EOF || (char)c2 != st[k]) break;
 					got[k - 1] = (char)c2;
 				}
 				if (k == n) ok = 1;
 				if (!ok) {
 					for (k = k - 2; k >= 0; k--)
-						ungetc((unsigned char)got[k], RdFp);
+						NwccUnGetC((unsigned char)got[k]);
 				}
 			}
 			if (ok) {
 				elen = (int)strlen(en);
 				mi = 0;
 				for (;;) {
-					int c = fgetc(RdFp);
+					int c = NwccGetC();
 					if (c == EOF) ErrorStop("unterminated comment ");
 					if ((char)c == en[mi]) {
 						mi++;
@@ -989,7 +1369,7 @@ void SkipComment(void)
 						mi = 0;
 					}
 				}
-				Char = fgetc(RdFp);
+				Char = NwccGetC();
 				if (Char == EOF) return;
 				matchedComment = 1;
 				break;
@@ -999,21 +1379,21 @@ void SkipComment(void)
 
 		if (Char != '/') return;
 		{
-			int c = fgetc(RdFp);
+			int c = NwccGetC();
 			if (c == '/') {
 				for (;;) {
-					c = fgetc(RdFp);
+					c = NwccGetC();
 					if (c == '\n' || c == EOF) break;
 				}
 				if (c == EOF) { Char = EOF; return; }
-				Char = fgetc(RdFp);
+				Char = NwccGetC();
 				if (Char == EOF) return;
 				continue;
 			} else if (c == '*') {
 				int depth = 1;
 				int prev = 0;
 				while (depth > 0) {
-					c = fgetc(RdFp);
+					c = NwccGetC();
 					if (c == EOF) ErrorStop("unterminated comment ");
 					if (prev == '/' && c == '*') {
 						depth++;
@@ -1025,11 +1405,11 @@ void SkipComment(void)
 						prev = c;
 					}
 				}
-				Char = fgetc(RdFp);
+				Char = NwccGetC();
 				if (Char == EOF) return;
 				continue;
 			} else {
-				if (c != EOF) ungetc(c, RdFp);
+				if (c != EOF) NwccUnGetC(c);
 				return;
 			}
 		}
@@ -1038,7 +1418,7 @@ void SkipComment(void)
 
 int GetChar()
 {
-	Char = fgetc(RdFp);
+	Char = NwccGetC();
 
 	SkipComment();
 	return Char;
@@ -1046,7 +1426,7 @@ int GetChar()
 
 void UnGetChar(int c)
 {
-	ungetc(c, RdFp);
+	NwccUnGetC(c);
 }
 
 void PutChar(int Char)
@@ -1090,7 +1470,7 @@ int NotSkipSpCOMP(const char* Pt)
 
 	TelSav = FilePointSave();
 	while (*Pt) {
-		c = fgetc(RdFp);
+		c = NwccGetC();
 		if (c == EOF || (char)c != *Pt) {
 			FilePointResume(TelSav);
 			return -1;
@@ -1125,68 +1505,51 @@ int COMP(const char* Pt)
 	len = strlen(Pt);
 	last = (unsigned char)Pt[len - 1];
 	if (isalnum(last) || last == '_') {
-		c = fgetc(RdFp);
+		c = NwccGetC();
 		if (c != EOF) {
 			if (isalnum((unsigned char)c) || c == '_') {
 				FilePointResume(TelSav);
 				return -1;
 			}
-			ungetc(c, RdFp);
+			NwccUnGetC(c);
 		}
 	}
-
+	NwccSetTokPos(FilePointSave() >= (long)len ? FilePointSave() - (long)len : 0);
+	if (NwccTraceTokens) fprintf(stderr, "tok lit %s @%d:%d\n", Pt, NwccTokLine, NwccTokCol);
 	return 0;
 }
 
 int 	LineNumber()
 {
-	int	LineNo = 1;
-	long	TelSav;
-	int	c;
+	int line = 1;
+	int col = 1;
 
-	TelSav = FilePointSave();
-	rewind(RdFp);
-	while(TelSav != FilePointSave()){
-		c = fgetc(RdFp);
-		if(c == '\n') {
-			LineNo++;
-		}
-		if (c == EOF) break;
-	}
-	FilePointResume(TelSav);
-	return LineNo;
+	if (RdFp == NULL) return 1;
+	NwccPosLineCol(FilePointSave(), &line, &col);
+	return line;
 }
 
-static void ErrorStopExit(const char* msg)
+static void ErrorStopExitAt(const char* msg, long where)
 {
 	int	LineNo = 1;
 	int	ColNo = 1;
 	long	pos;
 	char	linebuf[256];
-	int	nread, i;
+	int	nread = 0, i;
 
 	if (msg == NULL || msg[0] == '\0') {
 		msg = "Syntax Error ";
 	}
 
-	pos = (RdFp != NULL) ? ftell(RdFp) : -1;
-	if (pos >= 0) {
-		long line_start = 0;
+	pos = where;
+	if (pos < 0 && RdFp != NULL) pos = FilePointSave();
+	if (RdFp != NULL && pos >= 0) {
+		long line_start;
 		int c;
-		rewind(RdFp);
-		while (ftell(RdFp) < pos) {
-			c = fgetc(RdFp);
-			if (c == EOF) break;
-			if (c == '\n') {
-				LineNo++;
-				ColNo = 1;
-				line_start = ftell(RdFp);
-			} else {
-				ColNo++;
-			}
-		}
+		NwccPosLineCol(pos, &LineNo, &ColNo);
+		line_start = pos - (long)(ColNo - 1);
+		if (line_start < 0) line_start = 0;
 		fseek(RdFp, line_start, SEEK_SET);
-		nread = 0;
 		while (nread < (int)sizeof(linebuf) - 1) {
 			c = fgetc(RdFp);
 			if (c == EOF || c == '\n') break;
@@ -1194,7 +1557,6 @@ static void ErrorStopExit(const char* msg)
 			linebuf[nread++] = (char)c;
 		}
 		linebuf[nread] = '\0';
-		fseek(RdFp, pos, SEEK_SET);
 		fprintf(stderr, "# %d:%d : error... %s\n", LineNo, ColNo, msg);
 		if (nread > 0) {
 			int caret = ColNo - 1;
@@ -1216,6 +1578,143 @@ static void ErrorStopExit(const char* msg)
 	}
 	ErrorFlg = -1;
 	exit(1);
+}
+
+static void ErrorStopExit(const char* msg)
+{
+	ErrorStopExitAt(msg, -1);
+}
+
+void ErrorStopBest(const char* msg)
+{
+	long pos = NwccBestPos;
+
+	if (pos >= 0 && RdFp != NULL) {
+		long cur = ftell(RdFp);
+		if (cur >= 0 && fseek(RdFp, pos, SEEK_SET) == 0) {
+			int c;
+			while ((c = fgetc(RdFp)) != EOF && (c == ' ' || c == '\t' || c == '\r' || c == '\n')) pos++;
+			fseek(RdFp, cur, SEEK_SET);
+		}
+	}
+	ErrorStopExitAt(msg, pos);
+}
+
+/* Print the current error without exiting and clear the error state.
+   Used by the RECOVER(...) grammar construct for multi-error parsing. */
+void NwccRecoverReport(void)
+{
+	const char* msg = NwccGetErrorMsg();
+	long pos = NwccBestPos;
+	int LineNo = 1, ColNo = 1;
+
+	if (RdFp != NULL) {
+		long phys = ftell(RdFp);
+		if (pos < 0) pos = FilePointSave();
+		if (pos >= 0) {
+			long line_start;
+			char linebuf[256];
+			int nread = 0, i, c;
+			if (fseek(RdFp, pos, SEEK_SET) == 0) {
+				while ((c = fgetc(RdFp)) != EOF && (c == ' ' || c == '\t' || c == '\r' || c == '\n')) pos++;
+			}
+			NwccPosLineCol(pos, &LineNo, &ColNo);
+			line_start = pos - (long)(ColNo - 1);
+			if (line_start < 0) line_start = 0;
+			if (fseek(RdFp, line_start, SEEK_SET) == 0) {
+				while (nread < (int)sizeof(linebuf) - 1) {
+					c = fgetc(RdFp);
+					if (c == EOF || c == '\n') break;
+					if (c == '\t') c = ' ';
+					linebuf[nread++] = (char)c;
+				}
+			}
+			linebuf[nread] = '\0';
+			fprintf(stderr, "# %d:%d : error... %s\n", LineNo, ColNo, msg);
+			if (nread > 0) {
+				int caret = ColNo - 1;
+				if (caret > nread) caret = nread;
+				fprintf(stderr, "    %s\n    ", linebuf);
+				for (i = 0; i < caret; i++) fputc(' ', stderr);
+				fprintf(stderr, "^\n");
+			}
+		} else {
+			fprintf(stderr, "# %d : error... %s\n", LineNo, msg);
+		}
+		if (phys >= 0) fseek(RdFp, phys, SEEK_SET);
+	} else {
+		fprintf(stderr, "# %d : error... %s\n", LineNo, msg);
+	}
+	NwccErrorCount++;
+	NwccBestPos = -1;
+	NwccBestMsg[0] = '\0';
+	NwccExpected[0] = '\0';
+	NwccBestRules[0] = '\0';
+	NwccBestOverride = 0;
+	MESG = NULL;
+}
+
+/* Skip input until one of the terminator strings is found (and consume it).
+   String literals ("..." / '...') are skipped so delimiters inside strings do
+   not stop the scan.  Arguments are terminated by (const char*)NULL. */
+void NwccRecoverSkipTo(const char* first, ...)
+{
+	const char* pats[32];
+	size_t patlen[32];
+	int np = 0;
+	int i, c;
+	char window[256];
+	int wlen = 0, maxlen = 0;
+	int in_str = 0, esc = 0;
+	char q = 0;
+	va_list ap;
+
+	if (first != NULL && first[0] != '\0') {
+		pats[np] = first;
+		patlen[np] = strlen(first);
+		np++;
+	}
+	va_start(ap, first);
+	while (np < 32) {
+		const char* p = va_arg(ap, const char*);
+		if (p == NULL) break;
+		if (p[0] == '\0') continue;
+		pats[np] = p;
+		patlen[np] = strlen(p);
+		np++;
+	}
+	va_end(ap);
+	for (i = 0; i < np; i++) {
+		if ((int)patlen[i] > maxlen) maxlen = (int)patlen[i];
+	}
+	if (maxlen >= (int)sizeof(window)) maxlen = (int)sizeof(window) - 1;
+
+	while ((c = NwccGetC()) != EOF) {
+		if (in_str) {
+			if (esc) esc = 0;
+			else if (c == '\\') esc = 1;
+			else if (c == q) in_str = 0;
+			continue;
+		}
+		if (c == '"' || c == '\'') {
+			in_str = 1;
+			q = (char)c;
+			esc = 0;
+			wlen = 0;
+			continue;
+		}
+		if (maxlen > 0 && wlen >= maxlen) {
+			memmove(window, window + wlen - (maxlen - 1), (size_t)(maxlen - 1));
+			wlen = maxlen - 1;
+		}
+		if (wlen < (int)sizeof(window)) window[wlen++] = (char)c;
+		for (i = 0; i < np; i++) {
+			if ((int)patlen[i] <= wlen &&
+			    memcmp(window + wlen - patlen[i], pats[i], patlen[i]) == 0) {
+				return;
+			}
+		}
+	}
 }
 
 void ErrorStop(const char* fmt, ...)
@@ -1251,7 +1750,7 @@ void	UNTIL(const char* s)
 	}
 
 	while (matchFlg == 0) {
-		c = fgetc(RdFp);
+		c = NwccGetC();
 		if (c == EOF) {
 			ErrorStop("end of file while looking for \"%s\"", s);
 		}
@@ -1264,13 +1763,13 @@ void	UNTIL(const char* s)
 		tellsave = FilePointSave() - 1;
 		matchFlg = 1;
 		while (*Pt) {
-			c = fgetc(RdFp);
+			c = NwccGetC();
 			if (c == EOF) {
 				ErrorStop("end of file while looking for \"%s\"", s);
 			}
 			if ((char)c != *Pt) {
 				FilePointResume(tellsave);
-				c = fgetc(RdFp);
+				c = NwccGetC();
 				PutChar(c);
 				matchFlg = 0;
 				break;
@@ -1291,7 +1790,7 @@ void	SKIP(const char* s)
 
 	for (;;) {
 		do {
-			c = fgetc(RdFp);
+			c = NwccGetC();
 			if (c == EOF) {
 				ErrorStop("end of file while looking for \"%s\"", s);
 			}
@@ -1299,7 +1798,7 @@ void	SKIP(const char* s)
 
 		Pt = s + 1;
 		while (*Pt) {
-			c = fgetc(RdFp);
+			c = NwccGetC();
 			if (c == EOF) {
 				ErrorStop("end of file while looking for \"%s\"", s);
 			}
@@ -1339,7 +1838,7 @@ int	NOT(const char* s)
 
 int C()
 {
-	Char = fgetc(RdFp);
+	Char = NwccGetC();
 
 	return 0;
 }
@@ -1458,6 +1957,7 @@ int FNUM()
 
 	tellsave = FilePointSave();
 	SkipSpace();
+	NwccSetTokPos(FilePointSave());
 	tokenPt = 0;
 
 	C();
@@ -1526,6 +2026,7 @@ int FNUM()
 		UnGetChar(Char);
 	}
 	SetToken('\0');
+	NwccTraceTok("FNUM");
 	return 0;
 }
 
@@ -1535,6 +2036,7 @@ int STRINGS()
 	int	c;
 
 	SkipSpace();
+	NwccSetTokPos(FilePointSave());
 	tokenPt = 0;
 
 	C();
@@ -1545,13 +2047,14 @@ int STRINGS()
 	qt = Char;
 
 	for (;;) {
-		c = fgetc(RdFp);
+		c = NwccGetC();
 		if (c == EOF) {
 			ErrorStop("unterminated string ");
 		}
 		if (c == qt) {
 			Char = c;
 			SetToken(0);
+			NwccTraceTok("STRINGS");
 			return 0;
 		}
 		SetToken(c);
@@ -1567,15 +2070,16 @@ int HEXNUM(void)
 
 	tellsave = FilePointSave();
 	SkipSpace();
+	NwccSetTokPos(FilePointSave());
 	tokenPt = 0;
-	c = fgetc(RdFp);
+	c = NwccGetC();
 	if (c != '0') { FilePointResume(tellsave); tokenPt = 0; TOKEN[0] = '\0'; return -1; }
 	SetToken(c);
-	c = fgetc(RdFp);
+	c = NwccGetC();
 	if (c != 'x' && c != 'X') { FilePointResume(tellsave); tokenPt = 0; TOKEN[0] = '\0'; return -1; }
 	SetToken(c);
 	for (;;) {
-		c = fgetc(RdFp);
+		c = NwccGetC();
 		if ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
 			SetToken(c);
 			ndig++;
@@ -1586,8 +2090,9 @@ int HEXNUM(void)
 		}
 	}
 	if (ndig == 0) { FilePointResume(tellsave); tokenPt = 0; TOKEN[0] = '\0'; return -1; }
-	if (c != EOF) ungetc(c, RdFp);
+	if (c != EOF) NwccUnGetC(c);
 	SetToken('\0');
+	NwccTraceTok("HEXNUM");
 	return 0;
 }
 
@@ -1599,15 +2104,16 @@ int BINNUM(void)
 
 	tellsave = FilePointSave();
 	SkipSpace();
+	NwccSetTokPos(FilePointSave());
 	tokenPt = 0;
-	c = fgetc(RdFp);
+	c = NwccGetC();
 	if (c != '0') { FilePointResume(tellsave); tokenPt = 0; TOKEN[0] = '\0'; return -1; }
 	SetToken(c);
-	c = fgetc(RdFp);
+	c = NwccGetC();
 	if (c != 'b' && c != 'B') { FilePointResume(tellsave); tokenPt = 0; TOKEN[0] = '\0'; return -1; }
 	SetToken(c);
 	for (;;) {
-		c = fgetc(RdFp);
+		c = NwccGetC();
 		if (c == '0' || c == '1') {
 			SetToken(c);
 			ndig++;
@@ -1618,8 +2124,9 @@ int BINNUM(void)
 		}
 	}
 	if (ndig == 0) { FilePointResume(tellsave); tokenPt = 0; TOKEN[0] = '\0'; return -1; }
-	if (c != EOF) ungetc(c, RdFp);
+	if (c != EOF) NwccUnGetC(c);
 	SetToken('\0');
+	NwccTraceTok("BINNUM");
 	return 0;
 }
 
@@ -1629,6 +2136,7 @@ int CSTRINGS(void)
 	int	c;
 
 	SkipSpace();
+	NwccSetTokPos(FilePointSave());
 	tokenPt = 0;
 
 	C();
@@ -1641,17 +2149,18 @@ int CSTRINGS(void)
 	qt = Char;
 
 	for (;;) {
-		c = fgetc(RdFp);
+		c = NwccGetC();
 		if (c == EOF) {
 			ErrorStop("unterminated string ");
 		}
 		if (c == qt) {
 			Char = c;
 			SetToken(0);
+			NwccTraceTok("CSTRINGS");
 			return 0;
 		}
 		if (c == '\\') {
-			int e = fgetc(RdFp);
+			int e = NwccGetC();
 			if (e == EOF) {
 				ErrorStop("unterminated string ");
 			}
@@ -1667,12 +2176,12 @@ int CSTRINGS(void)
 				int v = 0;
 				int k;
 				for (k = 0; k < 2; k++) {
-					int h = fgetc(RdFp);
+					int h = NwccGetC();
 					int d;
 					if (h >= '0' && h <= '9') d = h - '0';
 					else if (h >= 'a' && h <= 'f') d = h - 'a' + 10;
 					else if (h >= 'A' && h <= 'F') d = h - 'A' + 10;
-					else { if (h != EOF) ungetc(h, RdFp); break; }
+					else { if (h != EOF) NwccUnGetC(h); break; }
 					v = v * 16 + d;
 				}
 				SetToken(v);
@@ -1701,6 +2210,57 @@ int CR()
 
 	}
 
+}
+
+
+int OP(void)
+{
+	long save;
+	const char* best = NULL;
+	size_t best_len = 0;
+	int i;
+
+	if (RdFp == NULL || NwccNOperators <= 0) return -1;
+	save = FilePointSave();
+	for (i = 0; i < NwccNOperators; i++) {
+		const char* op = NwccOperatorBuf[i];
+		size_t len = strlen(op);
+		unsigned char last;
+		int ok;
+
+		FilePointResume(save);
+		SkipSpace();
+		if (NotSkipSpCOMP(op) != 0) continue;
+		ok = 1;
+		last = (unsigned char)op[len - 1];
+		if (isalnum(last) || last == '_') {
+			int c = NwccGetC();
+			if (c != EOF) {
+				if (isalnum((unsigned char)c) || c == '_') ok = 0;
+				NwccUnGetC(c);
+			}
+		}
+		if (ok && len > best_len) {
+			best = op;
+			best_len = len;
+		}
+	}
+	if (best == NULL) {
+		FilePointResume(save);
+		return -1;
+	}
+	FilePointResume(save);
+	SkipSpace();
+	{
+		long start = FilePointSave();
+		NotSkipSpCOMP(best);
+		tokenPt = 0;
+		for (i = 0; best[i] != '\0'; i++) SetToken((unsigned char)best[i]);
+		SetToken('\0');
+		NwccSetTokPos(start);
+		NwccTraceTok("OP");
+	}
+	return 0;
 }
 
 
@@ -1736,6 +2296,7 @@ _nwcc_seq_end_2: ;
 }
 if (ErrorFlg) {
  if (NwccCommitCount == _nwcc_loop_commit) {
+  NwccTraceBacktrackStep("loop", _nwcc_loop_pos);
   FilePointResume(_nwcc_loop_pos);
   ErrorFlg = 0; MESG = NULL;
  } else {
@@ -1766,6 +2327,7 @@ NwccTraceEnter("WRD");
 				     tokenPt = 0;
 				     tellsave=FilePointSave();
 				     SkipSpace();
+				     NwccSetTokPos(FilePointSave());
 				
 ErrorFlg = 0;
 MESG=NULL;
@@ -1807,6 +2369,7 @@ _nwcc_seq_end_4: ;
 }
 if (ErrorFlg) {
  if (NwccCommitCount == _nwcc_loop_commit) {
+  NwccTraceBacktrackStep("loop", _nwcc_loop_pos);
   FilePointResume(_nwcc_loop_pos);
   ErrorFlg = 0; MESG = NULL;
  } else {
@@ -1822,6 +2385,7 @@ if (!_nwcc_loop_hard_fail) { ErrorFlg = 0; MESG = NULL; }
 if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_3; }
 
 				     SetToken('\0');
+				     NwccTraceTok("WRD");
 				   }
 				
 }
@@ -1840,7 +2404,7 @@ NwccTraceEnter("NUM");
    long tellsave;   
    tokenPt = 0; 
    tellsave=FilePointSave();  
-   SkipSpace();     
+   SkipSpace(); NwccSetTokPos(FilePointSave()); 
 ErrorFlg = 0;
 MESG=NULL;
 {
@@ -1881,6 +2445,7 @@ _nwcc_seq_end_6: ;
 }
 if (ErrorFlg) {
  if (NwccCommitCount == _nwcc_loop_commit) {
+  NwccTraceBacktrackStep("loop", _nwcc_loop_pos);
   FilePointResume(_nwcc_loop_pos);
   ErrorFlg = 0; MESG = NULL;
  } else {
@@ -1895,6 +2460,7 @@ if (!_nwcc_loop_hard_fail) { ErrorFlg = 0; MESG = NULL; }
 }
 if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_5; }
    SetToken('\0');   
+   NwccTraceTok("NUM"); 
  
 				   }
 				
@@ -1914,7 +2480,7 @@ NwccTraceEnter("ID");
    long tellsave;   
    tokenPt = 0; 
    tellsave=FilePointSave();  
-   SkipSpace();     
+   SkipSpace(); NwccSetTokPos(FilePointSave()); 
 ErrorFlg = 0;
 MESG=NULL;
 {
@@ -1955,6 +2521,7 @@ _nwcc_seq_end_8: ;
 }
 if (ErrorFlg) {
  if (NwccCommitCount == _nwcc_loop_commit) {
+  NwccTraceBacktrackStep("loop", _nwcc_loop_pos);
   FilePointResume(_nwcc_loop_pos);
   ErrorFlg = 0; MESG = NULL;
  } else {
@@ -1970,6 +2537,7 @@ if (!_nwcc_loop_hard_fail) { ErrorFlg = 0; MESG = NULL; }
 if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_7; }
    SetToken('\0');   
    if (NwccIsKeyword(TOKEN)) { FilePointResume(tellsave); TOKEN[0] = '\0'; tokenPt = 0; ErrorFlg = -1; }   
+   if (!ErrorFlg) NwccTraceTok("ID"); 
  
 				   }
 				
@@ -2054,6 +2622,7 @@ _nwcc_seq_end_11: ;
 }
 if (ErrorFlg) {
  if (NwccCommitCount == _nwcc_loop_commit) {
+  NwccTraceBacktrackStep("loop", _nwcc_loop_pos);
   FilePointResume(_nwcc_loop_pos);
   ErrorFlg = 0; MESG = NULL;
  } else {
@@ -2096,6 +2665,7 @@ if(!ErrorFlg){
 }
 _nwcc_seq_end_12: ;
 if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+NwccTraceBacktrackStep("alt", _nwcc_alt_pos);
 FilePointResume(_nwcc_alt_pos);
 ErrorFlg=0; MESG=NULL;
 ErrorFlg = COMP("or");
@@ -2162,6 +2732,7 @@ _nwcc_seq_end_15: ;
 }
 if (ErrorFlg) {
  if (NwccCommitCount == _nwcc_loop_commit) {
+  NwccTraceBacktrackStep("loop", _nwcc_loop_pos);
   FilePointResume(_nwcc_loop_pos);
   ErrorFlg = 0; MESG = NULL;
  } else {
@@ -2204,6 +2775,7 @@ if(!ErrorFlg){
 }
 _nwcc_seq_end_16: ;
 if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+NwccTraceBacktrackStep("alt", _nwcc_alt_pos);
 FilePointResume(_nwcc_alt_pos);
 ErrorFlg=0; MESG=NULL;
 ErrorFlg = COMP("and");
@@ -2267,6 +2839,7 @@ if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_19; }
 _nwcc_seq_end_19: ;
 }
 if (ErrorFlg && NwccCommitCount == _nwcc_opt_commit) {
+NwccTraceBacktrackStep("optional", _nwcc_opt_pos);
 FilePointResume(_nwcc_opt_pos);
 ErrorFlg = 0; MESG = NULL;
 }
@@ -2301,6 +2874,7 @@ if(!ErrorFlg){
 }
 _nwcc_seq_end_20: ;
 if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+NwccTraceBacktrackStep("alt", _nwcc_alt_pos);
 FilePointResume(_nwcc_alt_pos);
 ErrorFlg=0; MESG=NULL;
 ErrorFlg = COMP(">=");
@@ -2314,6 +2888,7 @@ if(!ErrorFlg){
 _nwcc_seq_end_21: ;
 }
 if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+NwccTraceBacktrackStep("alt", _nwcc_alt_pos);
 FilePointResume(_nwcc_alt_pos);
 ErrorFlg=0; MESG=NULL;
 ErrorFlg = COMP("!=");
@@ -2327,6 +2902,7 @@ if(!ErrorFlg){
 _nwcc_seq_end_22: ;
 }
 if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+NwccTraceBacktrackStep("alt", _nwcc_alt_pos);
 FilePointResume(_nwcc_alt_pos);
 ErrorFlg=0; MESG=NULL;
 ErrorFlg = COMP("==");
@@ -2340,6 +2916,7 @@ if(!ErrorFlg){
 _nwcc_seq_end_23: ;
 }
 if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+NwccTraceBacktrackStep("alt", _nwcc_alt_pos);
 FilePointResume(_nwcc_alt_pos);
 ErrorFlg=0; MESG=NULL;
 ErrorFlg = COMP("<>");
@@ -2353,6 +2930,7 @@ if(!ErrorFlg){
 _nwcc_seq_end_24: ;
 }
 if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+NwccTraceBacktrackStep("alt", _nwcc_alt_pos);
 FilePointResume(_nwcc_alt_pos);
 ErrorFlg=0; MESG=NULL;
 ErrorFlg = COMP("<");
@@ -2366,6 +2944,7 @@ if(!ErrorFlg){
 _nwcc_seq_end_25: ;
 }
 if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+NwccTraceBacktrackStep("alt", _nwcc_alt_pos);
 FilePointResume(_nwcc_alt_pos);
 ErrorFlg=0; MESG=NULL;
 ErrorFlg = COMP(">");
@@ -2379,6 +2958,7 @@ if(!ErrorFlg){
 _nwcc_seq_end_26: ;
 }
 if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+NwccTraceBacktrackStep("alt", _nwcc_alt_pos);
 FilePointResume(_nwcc_alt_pos);
 ErrorFlg=0; MESG=NULL;
 ErrorFlg = COMP("=");
@@ -2445,6 +3025,7 @@ _nwcc_seq_end_29: ;
 }
 if (ErrorFlg) {
  if (NwccCommitCount == _nwcc_loop_commit) {
+  NwccTraceBacktrackStep("loop", _nwcc_loop_pos);
   FilePointResume(_nwcc_loop_pos);
   ErrorFlg = 0; MESG = NULL;
  } else {
@@ -2487,6 +3068,7 @@ if(!ErrorFlg){
 }
 _nwcc_seq_end_30: ;
 if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+NwccTraceBacktrackStep("alt", _nwcc_alt_pos);
 FilePointResume(_nwcc_alt_pos);
 ErrorFlg=0; MESG=NULL;
 ErrorFlg = COMP("-");
@@ -2553,6 +3135,7 @@ _nwcc_seq_end_33: ;
 }
 if (ErrorFlg) {
  if (NwccCommitCount == _nwcc_loop_commit) {
+  NwccTraceBacktrackStep("loop", _nwcc_loop_pos);
   FilePointResume(_nwcc_loop_pos);
   ErrorFlg = 0; MESG = NULL;
  } else {
@@ -2595,6 +3178,7 @@ if(!ErrorFlg){
 }
 _nwcc_seq_end_34: ;
 if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+NwccTraceBacktrackStep("alt", _nwcc_alt_pos);
 FilePointResume(_nwcc_alt_pos);
 ErrorFlg=0; MESG=NULL;
 ErrorFlg = COMP("/");
@@ -2608,6 +3192,7 @@ if(!ErrorFlg){
 _nwcc_seq_end_35: ;
 }
 if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+NwccTraceBacktrackStep("alt", _nwcc_alt_pos);
 FilePointResume(_nwcc_alt_pos);
 ErrorFlg=0; MESG=NULL;
 ErrorFlg = COMP("%");
@@ -2621,6 +3206,7 @@ if(!ErrorFlg){
 _nwcc_seq_end_36: ;
 }
 if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+NwccTraceBacktrackStep("alt", _nwcc_alt_pos);
 FilePointResume(_nwcc_alt_pos);
 ErrorFlg=0; MESG=NULL;
 ErrorFlg = COMP("div");
@@ -2634,6 +3220,7 @@ if(!ErrorFlg){
 _nwcc_seq_end_37: ;
 }
 if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+NwccTraceBacktrackStep("alt", _nwcc_alt_pos);
 FilePointResume(_nwcc_alt_pos);
 ErrorFlg=0; MESG=NULL;
 ErrorFlg = COMP("mod");
@@ -2683,6 +3270,7 @@ if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_39; }
 }
 _nwcc_seq_end_39: ;
 if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+NwccTraceBacktrackStep("alt", _nwcc_alt_pos);
 FilePointResume(_nwcc_alt_pos);
 ErrorFlg=0; MESG=NULL;
 extern int NwccExprPrimary();
@@ -2721,6 +3309,7 @@ if(!ErrorFlg){
 }
 _nwcc_seq_end_41: ;
 if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+NwccTraceBacktrackStep("alt", _nwcc_alt_pos);
 FilePointResume(_nwcc_alt_pos);
 ErrorFlg=0; MESG=NULL;
 ErrorFlg = COMP("-");
@@ -2734,6 +3323,7 @@ if(!ErrorFlg){
 _nwcc_seq_end_42: ;
 }
 if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+NwccTraceBacktrackStep("alt", _nwcc_alt_pos);
 FilePointResume(_nwcc_alt_pos);
 ErrorFlg=0; MESG=NULL;
 ErrorFlg = COMP("!");
@@ -2747,6 +3337,7 @@ if(!ErrorFlg){
 _nwcc_seq_end_43: ;
 }
 if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+NwccTraceBacktrackStep("alt", _nwcc_alt_pos);
 FilePointResume(_nwcc_alt_pos);
 ErrorFlg=0; MESG=NULL;
 ErrorFlg = COMP("not");
@@ -2786,6 +3377,7 @@ if(!ErrorFlg){
 }
 _nwcc_seq_end_45: ;
 if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+NwccTraceBacktrackStep("alt", _nwcc_alt_pos);
 FilePointResume(_nwcc_alt_pos);
 ErrorFlg=0; MESG=NULL;
 extern int NUM();
@@ -2800,6 +3392,7 @@ if(!ErrorFlg){
 _nwcc_seq_end_46: ;
 }
 if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+NwccTraceBacktrackStep("alt", _nwcc_alt_pos);
 FilePointResume(_nwcc_alt_pos);
 ErrorFlg=0; MESG=NULL;
 ErrorFlg = COMP("true");
@@ -2813,6 +3406,7 @@ if(!ErrorFlg){
 _nwcc_seq_end_47: ;
 }
 if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+NwccTraceBacktrackStep("alt", _nwcc_alt_pos);
 FilePointResume(_nwcc_alt_pos);
 ErrorFlg=0; MESG=NULL;
 ErrorFlg = COMP("false");
@@ -2826,6 +3420,7 @@ if(!ErrorFlg){
 _nwcc_seq_end_48: ;
 }
 if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+NwccTraceBacktrackStep("alt", _nwcc_alt_pos);
 FilePointResume(_nwcc_alt_pos);
 ErrorFlg=0; MESG=NULL;
 extern int ID();
@@ -2840,6 +3435,7 @@ if(!ErrorFlg){
 _nwcc_seq_end_49: ;
 }
 if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+NwccTraceBacktrackStep("alt", _nwcc_alt_pos);
 FilePointResume(_nwcc_alt_pos);
 ErrorFlg=0; MESG=NULL;
 ErrorFlg = COMP("(");

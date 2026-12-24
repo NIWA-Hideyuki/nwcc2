@@ -2,7 +2,7 @@
 
 ## 1. 概要
 
-`tiny-forth` は nwcc で生成される Forth 系の小規模言語です。`example/tiny-forth/` に配置され、`tiny-basic` / `tiny-pascal` / `tiny-scheme` と同様に、nwcc の `.n` 文法ファイルからパーサを生成し、手書きの実行ランタイムと組み合わせる例です。
+`tiny-forth` は nwcc2 で生成される Forth 系の小規模言語です。`example/tiny-forth/` に配置され、`tiny-basic` / `tiny-pascal` / `tiny-scheme` と同様に、nwcc2 の `.n` 文法ファイルからパーサを生成し、手書きの実行ランタイムと組み合わせる例です。
 
 標準 Forth の構文をベースにしつつ、次の独自要素を持ちます。
 
@@ -14,11 +14,11 @@
 
 ### 1.1 ビルドと実行（インタプリタ + REPL）
 
-tiny-forth は tiny-scheme と同じ方式のインタプリタです。`tiny-forth.n` の EBNF 規則から nwcc が再帰下降パーサを生成し、その `</ ... />` アクションが実行ノード (AST) を組み立て、`tf_runtime.c` がツリー走査で実行します。
+tiny-forth は tiny-scheme と同じ方式のインタプリタです。`tiny-forth.n` の EBNF 規則から nwcc2 が再帰下降パーサを生成し、その `</ ... />` アクションが実行ノード (AST) を組み立て、`tf_runtime.c` がツリー走査で実行します。
 
 ```sh
 cd example/tiny-forth
-../../nwcc tiny-forth.n          # 入力: tiny-forth.n（*.4th ではない）
+../../nwcc2 tiny-forth.n          # 入力: tiny-forth.n（*.4th ではない）
 g++ -c -g tiny-forth.c -o tiny-forth.o
 g++ -c -g nwcclex.c -o nwcclex.o
 g++ -c -g tf_runtime.c -o tf_runtime.o
@@ -35,10 +35,10 @@ g++ -o tiny-forth tiny-forth.o nwcclex.o tf_runtime.o
 
 ```
 example/tiny-forth/
-├── tiny-forth.n          # nwcc 文法ファイル
+├── tiny-forth.n          # nwcc2 文法ファイル
 ├── tf_runtime.c          # ランタイム（スタック・辞書・プリミティブ）
 ├── tf_runtime.h          # ランタイムの宣言
-├── nwcclex.c             # nwcc 生成ランタイム
+├── nwcclex.c             # nwcc2 生成ランタイム
 ├── nwcclex.h
 ├── nwcc.h
 ├── nwcc_rt.h
@@ -66,7 +66,7 @@ make
 手動でビルドする場合は:
 
 ```
-../../nwcc tiny-forth.n
+../../nwcc2 tiny-forth.n
 g++ -c -g tiny-forth.c -o tiny-forth.o
 g++ -c -g nwcclex.c -o nwcclex.o
 g++ -c -g tf_runtime.c -o tf_runtime.o
@@ -195,7 +195,7 @@ primary         = number-literal
 
 - 語（ワード）は空白文字で区切られます。
 - 語の種類: 識別子（`[A-Za-z_][A-Za-z0-9_]*`）と記号（`+ - * / . < > = @ !` など）。
-- ワード名は大文字小文字を区別します。`DUP` と `dup` は別のワードです（nwcc の `COMP` の挙動に合わせる）。
+- ワード名は大文字小文字を区別します。`DUP` と `dup` は別のワードです（nwcc2 の `COMP` の挙動に合わせる）。
 - プリミティブワードはすべて小文字で登録します。
 
 ### 3.3 コメント
@@ -535,7 +535,7 @@ sign swap . cr
 abs 0 < if ." negative" else ." nonnegative" fi cr
 ```
 
-## 6. 実装ノート（nwcc）
+## 6. 実装ノート（nwcc2）
 
 ### 6.1 ファイル構成
 
@@ -552,7 +552,7 @@ abs 0 < if ." negative" else ." nonnegative" fi cr
 
 ```sh
 cd example/tiny-forth
-../../nwcc tiny-forth.n          # 入力: tiny-forth.n（*.4th ではない）
+../../nwcc2 tiny-forth.n          # 入力: tiny-forth.n（*.4th ではない）
 g++ -c -g tiny-forth.c -o tiny-forth.o
 g++ -c -g nwcclex.c -o nwcclex.o
 g++ -c -g tf_runtime.c -o tf_runtime.o
@@ -608,9 +608,9 @@ diff tests/$base.expected tests/$base.out
 
 ## 8. 配布物
 
-- `tiny-forth.n`: nwcc 文法ファイル (EBNF + AST 構築アクション)
+- `tiny-forth.n`: nwcc2 文法ファイル (EBNF + AST 構築アクション)
 - `tf_runtime.c`: 解釈ランタイム（スタック・プリミティブ・トークナイザ・REPL）
-- `nwcclex.c`, `nwcclex.h`, `nwcc.h`, `nwcc_rt.h`: nwcc 生成ランタイム (ローカル変更なし)
+- `nwcclex.c`, `nwcclex.h`, `nwcc.h`, `nwcc_rt.h`: nwcc2 生成ランタイム (ローカル変更なし)
 - `hello.4th`, `fib.4th`: サンプル
 - `tests/*.4th`, `tests/*.expected`: テストスイート
 - `run_tests.sh`: テスト実行スクリプト

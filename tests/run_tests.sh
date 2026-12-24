@@ -1063,5 +1063,247 @@ else
     fail "compile NwccRunSource parser" "$(detail "$D/nw.log") $(detail "$D/cc.log")"
 fi
 
+
+# ------------------------------------------------------------
+# nwcc2 additions: linter, diagnostics, positions, trace/coverage,
+# Operators / NoActionCommit, templates, fmt, runtime-dir
+# ------------------------------------------------------------
+D="$TMP/lint"
+mkdir -p "$D"
+cat >"$D/bad.n" <<'EOF'
+Suffix in, out;
+Syntax Main;
+Main = P ;
+P = Q "x" ;
+Q = P "y" | "z" ;
+unused = </ /> ;
+Loop = { </ /> } ;
+EOF
+if nwcc_in "$D" --check bad.n >"$D/out.txt" 2>"$D/err.txt"; then
+    fail "grammar linter rejects indirect left recursion" "unexpected success"
+elif grep -q "indirect left recursion at line 4: P -> Q -> P" "$D/err.txt" \
+        && grep -q "rule 'unused' is never referenced" "$D/err.txt" \
+        && grep -q "loop body can match the empty string" "$D/err.txt"; then
+    pass "grammar linter reports left recursion, unused rules and empty loops"
+else
+    fail "grammar linter reports left recursion, unused rules and empty loops" "$(detail "$D/err.txt")"
+fi
+
+D="$TMP/diag"
+mkdir -p "$D"
+cat >"$D/g.n" <<'EOF'
+Suffix in, out;
+Syntax Main;
+Main = "a" "b" | "c" "d" | "e" ;
+EOF
+if gen_in "$D" g.n >"$D/nw.log" 2>&1 && compile_parser "$D"; then
+    printf 'q\n' >"$D/q.in"
+    (cd "$D" && timeout 10 ./parser q.in) >/dev/null 2>"$D/e1.txt"
+    printf 'a x\n' >"$D/ax.in"
+    (cd "$D" && timeout 10 ./parser ax.in) >/dev/null 2>"$D/e2.txt"
+    if grep -q '# 1:1 : error... .*expected one of: .*"a".*"c".*"e"' "$D/e1.txt" \
+            && grep -q '\[rule: Main\]' "$D/e1.txt" \
+            && grep -q '# 1:3 : error... "b" is missing' "$D/e2.txt"; then
+        pass "diagnostics report expected tokens, rule context and farthest position"
+    else
+        fail "diagnostics report expected tokens, rule context and farthest position" "$(detail "$D/e2.txt")"
+    fi
+else
+    fail "compile diagnostics parser" "$(detail "$D/nw.log") $(detail "$D/cc.log")"
+fi
+
+D="$TMP/tokpos"
+mkdir -p "$D"
+cat >"$D/g.n" <<'EOF'
+Target C;
+Suffix in, out;
+Syntax Main;
+Main = { item } Eof ;
+item = ID </ fprintf(pr, "%s@%d:%d:%s:%d\n", TOKEN, NwccTokLine, NwccTokCol, NwccRuleName(), NwccRuleLine()); /> ;
+EOF
+if gen_in "$D" g.n >"$D/nw.log" 2>&1 && compile_parser "$D"; then
+    printf 'abc\ndef\n  ghi\n' >"$D/in.in"
+    if (cd "$D" && timeout 10 ./parser in.in) >/dev/null 2>&1 \
+            && printf 'abc@1:1:item:1\ndef@2:1:item:2\nghi@3:3:item:3\n' | cmp -s - "$D/in.out"; then
+        pass "NwccTokLine/Col and NwccRuleName/Line report token and rule positions"
+    else
+        fail "NwccTokLine/Col and NwccRuleName/Line report token and rule positions" "$(detail "$D/in.out")"
+    fi
+    (cd "$D" && timeout 10 ./parser --trace-tokens in.in) >/dev/null 2>"$D/tok.err"
+    (cd "$D" && timeout 10 ./parser --coverage in.in) >/dev/null 2>"$D/cov.err"
+    if grep -q 'tok ID abc @1:1' "$D/tok.err" && grep -q 'tok ID ghi @3:3' "$D/tok.err" \
+            && grep -q 'coverage: 2 rules' "$D/cov.err" && grep -q 'uncovered:' "$D/cov.err"; then
+        pass "--trace-tokens and --coverage report tokens and rule hits"
+    else
+        fail "--trace-tokens and --coverage report tokens and rule hits" "$(detail "$D/tok.err") $(detail "$D/cov.err")"
+    fi
+else
+    fail "compile token-position parser" "$(detail "$D/nw.log") $(detail "$D/cc.log")"
+fi
+
+D="$TMP/tracebt"
+mkdir -p "$D"
+cat >"$D/g.n" <<'EOF'
+Suffix in, out;
+Syntax Main;
+Main = "a" "b" | "c" ;
+EOF
+if gen_in "$D" g.n >"$D/nw.log" 2>&1 && compile_parser "$D"; then
+    printf 'c' >"$D/in.in"
+    (cd "$D" && timeout 10 ./parser --trace-backtrack in.in) >/dev/null 2>"$D/bt.err"
+    if grep -q 'backtrack alt @1:1' "$D/bt.err"; then
+        pass "--trace-backtrack reports alternative retries"
+    else
+        fail "--trace-backtrack reports alternative retries" "$(detail "$D/bt.err")"
+    fi
+else
+    fail "compile backtrack-trace parser" "$(detail "$D/nw.log") $(detail "$D/cc.log")"
+fi
+
+D="$TMP/noactioncommit"
+mkdir -p "$D"
+cat >"$D/g.n" <<'EOF'
+NoActionCommit;
+Suffix in, out;
+Syntax Main;
+Main = "a" </ fprintf(pr, "A1\n"); /> "b" | "a" </ fprintf(pr, "A2\n"); /> "c" ;
+EOF
+if gen_in "$D" g.n >"$D/nw.log" 2>&1 && compile_parser "$D"; then
+    printf 'a c' >"$D/in.in"
+    if (cd "$D" && timeout 10 ./parser in.in) >/dev/null 2>&1 \
+            && printf 'A1\nA2\n' | cmp -s - "$D/in.out"; then
+        pass "NoActionCommit directive allows backtracking after actions"
+    else
+        fail "NoActionCommit directive allows backtracking after actions" "$(detail "$D/in.out")"
+    fi
+else
+    fail "compile NoActionCommit parser" "$(detail "$D/nw.log") $(detail "$D/cc.log")"
+fi
+
+D="$TMP/operators"
+mkdir -p "$D"
+cat >"$D/g.n" <<'EOF'
+Operators "<=", "<", "=", "+", "and";
+Suffix in, out;
+Syntax Main;
+Main = { OP </ fprintf(pr, "[%s]", TOKEN); /> } Eof ;
+EOF
+if gen_in "$D" g.n >"$D/nw.log" 2>&1 && compile_parser "$D"; then
+    printf '<= < = + and' >"$D/in.in"
+    printf 'andy' >"$D/bad.in"
+    if (cd "$D" && timeout 10 ./parser in.in) >/dev/null 2>&1 \
+            && printf '[<=][<][=][+][and]' | cmp -s - "$D/in.out"; then
+        (cd "$D" && timeout 10 ./parser bad.in) >/dev/null 2>/dev/null
+        if [ $? -ne 0 ]; then
+            pass "Operators directive matches longest operators with word boundaries"
+        else
+            fail "Operators directive matches longest operators with word boundaries" "andy was accepted"
+        fi
+    else
+        fail "Operators directive matches longest operators with word boundaries" "$(detail "$D/in.out")"
+    fi
+else
+    fail "compile Operators parser" "$(detail "$D/nw.log") $(detail "$D/cc.log")"
+fi
+
+D="$TMP/dirs"
+mkdir -p "$D"
+if [ "$(cd "$D" && timeout 10 "$NWCC" --runtime-dir)" = "$ROOT" ] \
+        && [ "$(cd "$D" && timeout 10 "$NWCC" --cflags)" = "-I$ROOT" ]; then
+    pass "--runtime-dir and --cflags report the nwcc2 runtime location"
+else
+    fail "--runtime-dir and --cflags report the nwcc2 runtime location" "unexpected output"
+fi
+
+D="$TMP/newcalc"
+mkdir -p "$D"
+if (cd "$D" && timeout 20 "$NWCC" new calcapp --template calc) >"$D/new.log" 2>&1 \
+        && [ -f "$D/calcapp/calcapp.n" ] && [ -f "$D/calcapp/calcapp_rt.c" ]; then
+    if (cd "$D/calcapp" && timeout 120 make >"$D/make.log" 2>&1 && timeout 60 make test) >"$D/test.log" 2>&1; then
+        pass "nwcc2 new --template calc scaffolds a runnable interpreter"
+    else
+        fail "nwcc2 new --template calc scaffolds a runnable interpreter" "$(detail "$D/make.log") $(detail "$D/test.log")"
+    fi
+else
+    fail "nwcc2 new --template calc scaffolds a runnable interpreter" "$(detail "$D/new.log")"
+fi
+
+D="$TMP/fmt"
+mkdir -p "$D"
+cat >"$D/g.n" <<'EOF'
+Suffix in, out;
+Syntax Main;
+Main = "a"    </ fprintf(pr, "A\n"); /> | "b" </ fprintf(pr, "B\n"); /> ;
+Lit = "</x>" </ fprintf(pr, "L\n"); /> ;
+EOF
+if gen_in "$D" g.n >"$D/nw.log" 2>&1; then
+    cp "$D/g.c" "$D/before.c"
+    if (cd "$D" && timeout 10 "$NWCC" fmt -i --col 24 g.n) >"$D/fmt.log" 2>&1 \
+            && grep -q "$(printf 'Main = "a"')	" "$D/g.n" \
+            && rm -f "$D/g.c" && gen_in "$D" g.n >"$D/nw2.log" 2>&1 \
+            && cmp -s "$D/before.c" "$D/g.c"; then
+        pass "nwcc2 fmt aligns actions without changing generated C"
+    else
+        fail "nwcc2 fmt aligns actions without changing generated C" "$(detail "$D/fmt.log") $(detail "$D/nw2.log")"
+    fi
+else
+    fail "compile fmt test grammar" "$(detail "$D/nw.log")"
+fi
+
+
+D="$TMP/recover"
+mkdir -p "$D"
+cat >"$D/g.n" <<'EOF'
+Target C;
+Suffix in, out;
+Syntax Main;
+Main = { stmt } Eof ;
+stmt = RECOVER(good, ";") ;
+good = "ok" </ fprintf(pr, "OK\n"); /> ";" ;
+EOF
+if gen_in "$D" g.n >"$D/nw.log" 2>&1 && compile_parser "$D"; then
+    printf 'ok ;\n bad stuff ;\n oops ;\n ok ;\n' >"$D/t.in"
+    (cd "$D" && timeout 10 ./parser t.in) >/dev/null 2>"$D/err.txt"
+    rc=$?
+    if [ "$rc" -eq 1 ] \
+            && printf 'OK\nOK\n' | cmp -s - "$D/t.out" \
+            && grep -q '# 2:2 : error... .*is missing' "$D/err.txt" \
+            && grep -q '# 3:2 : error... .*is missing' "$D/err.txt"; then
+        pass "RECOVER reports multiple errors, skips to sync tokens and finishes"
+    else
+        fail "RECOVER reports multiple errors, skips to sync tokens and finishes" "rc=$rc $(detail "$D/err.txt")"
+    fi
+else
+    fail "compile RECOVER grammar" "$(detail "$D/nw.log") $(detail "$D/cc.log")"
+fi
+
+D="$TMP/runner"
+mkdir -p "$D/tests"
+cat >"$D/g.n" <<'EOF'
+Target C;
+Suffix in, out;
+Syntax Main;
+Main = { "print" CSTRINGS ";" </ fprintf(pr, "%s\n", TOKEN); /> } Eof ;
+EOF
+printf 'print "hi";\n' >"$D/tests/hello.in"
+printf 'hi\n' >"$D/tests/hello.expected"
+printf 'print "a";print "b";\n' >"$D/tests/two.in"
+printf 'a\nb\n' >"$D/tests/two.expected"
+printf 'print ;\n' >"$D/tests/bad.in"
+printf 'is missing' >"$D/tests/bad.err"
+if (cd "$D" && timeout 60 "$NWCC" test g.n) >"$D/run.log" 2>&1 \
+        && grep -q '3 passed, 0 failed' "$D/run.log"; then
+    printf 'wrong\n' >"$D/tests/two.expected"
+    if (cd "$D" && timeout 60 "$NWCC" test g.n) >"$D/run2.log" 2>&1; then
+        fail "nwcc2 test runs golden cases and detects mismatches" "failing case accepted"
+    elif grep -q 'FAIL two.in' "$D/run2.log" && grep -q '2 passed, 1 failed' "$D/run2.log"; then
+        pass "nwcc2 test runs golden cases and detects mismatches"
+    else
+        fail "nwcc2 test runs golden cases and detects mismatches" "$(detail "$D/run2.log")"
+    fi
+else
+    fail "nwcc2 test runs golden cases and detects mismatches" "$(detail "$D/run.log")"
+fi
+
 printf -- '-----\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

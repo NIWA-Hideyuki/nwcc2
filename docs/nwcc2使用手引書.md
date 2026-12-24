@@ -1,10 +1,10 @@
-# nwcc 使用手引書
+# nwcc2 使用手引書
 
-nwcc は `.n` ファイルに書いた文法から、C/C++ の再帰下降パーサを生成するコンパイラ・コンパイラです。この手引書は「文法を書く」「パーサを生成する」「実際に言語として動かす」までを一通りできるようにすることを目的にしています。文法・生成コード・API の完全な仕様は `nwcc仕様書.md` を参照してください。
+nwcc2 は `.n` ファイルに書いた文法から、C/C++ の再帰下降パーサを生成するコンパイラ・コンパイラです。この手引書は「文法を書く」「パーサを生成する」「実際に言語として動かす」までを一通りできるようにすることを目的にしています。文法・生成コード・API の完全な仕様は `nwcc2仕様書.md` を参照してください。
 
 本書は次の順で読むと理解しやすくなっています。
 
-1. 1〜3 節で nwcc の全体像と最小の使い方を確認する。
+1. 1〜3 節で nwcc2 の全体像と最小の使い方を確認する。
 2. 4〜5 節で `.n` の書き方と各機能を確認する。
 3. 6 節で「機能をどう組み合わせて言語を作るか」を、実際に動く電卓言語を作りながら確認する。
 4. 7 節以降で実装パターン、エラー対処、制限、テストを確認する。
@@ -13,7 +13,7 @@ nwcc は `.n` ファイルに書いた文法から、C/C++ の再帰下降パー
 
 ## 目次
 
-- 1. nwcc の全体像
+- 1. nwcc2 の全体像
 - 2. セットアップとビルド
 - 3. クイックスタート
 - 4. `.n` ファイルの書き方
@@ -28,14 +28,14 @@ nwcc は `.n` ファイルに書いた文法から、C/C++ の再帰下降パー
 
 ---
 
-## 1. nwcc の全体像
+## 1. nwcc2 の全体像
 
 ### 1.1 何が生成されるか
 
-nwcc は、文法ファイル（`.n`）から C のソースファイルを生成します。生成されたパーサは、入力ファイルを読み、文法規則に従って解析し、`</ ... />` に書いた C コード（アクション）を実行します。
+nwcc2 は、文法ファイル（`.n`）から C のソースファイルを生成します。生成されたパーサは、入力ファイルを読み、文法規則に従って解析し、`</ ... />` に書いた C コード（アクション）を実行します。
 
 ```text
-language.n --(nwcc)--> language.c --(cc / g++)--> language（実行ファイル）
+language.n --(nwcc2)--> language.c --(cc / g++)--> language（実行ファイル）
                                                         |
 入力ソース --------------------------------------------> 解析（生成パーサ）
                                                         |
@@ -47,7 +47,7 @@ language.n --(nwcc)--> language.c --(cc / g++)--> language（実行ファイル�
 
 ### 1.2 2 つの実装スタイル
 
-nwcc で言語を作る方法は、大きく次の 2 つです。
+nwcc2 で言語を作る方法は、大きく次の 2 つです。
 
 1. **直接コード生成（コンパイラ）**
    - アクションの中で `fprintf(pr, ...)` を呼び、入力言語を出力言語（C など）へ変換します。
@@ -66,7 +66,7 @@ nwcc で言語を作る方法は、大きく次の 2 つです。
 | ファイル / 機能 | 役割 |
 |------------------|------|
 | `language.n` | 文法規則、字句ディレクティブ、アクションを書く |
-| `nwcc` | `.n` から `language.c` を生成する |
+| `nwcc2` | `.n` から `language.c` を生成する |
 | `language.c` | 生成されたパーサ（`main`、規則関数、アクション） |
 | `nwcclex.c` / `nwcclex.h` | 字句解析・バックトラック・エラー処理・共通言語部品を提供する実行時ライブラリ |
 | `nwcc.h` | `TOKEN`、`RdFp`、`pr`、`ErrorFlg` などの基本グローバル |
@@ -79,7 +79,7 @@ nwcc で言語を作る方法は、大きく次の 2 つです。
 実際の開発は、次の順に進めると失敗しにくくなります。
 
 1. 入力拡張子・出力拡張子、字句、文法、実行方法（ファイル実行 / REPL、コンパイラ / インタプリタ）を決める。
-2. 小さな文法を `.n` に書き、`nwcc` で生成してコンパイルし、動くことを確認する。
+2. 小さな文法を `.n` に書き、`nwcc2` で生成してコンパイルし、動くことを確認する。
 3. アクションと実行時処理（C ファイル）を追加しながら、文・式・値を 1 つずつ増やす。
 4. `make` とテストコマンドを整備し、テストを追加する。
 5. 必要に応じて `Context;`、`Include`、`Static;`、`NwccRunSource`、`NwccExpr` などで整理する。
@@ -92,18 +92,18 @@ nwcc で言語を作る方法は、大きく次の 2 つです。
 
 ### 2.1 必要環境
 
-- C++ コンパイラ（`g++`）と `make`（nwcc 自体のビルド用）
+- C++ コンパイラ（`g++`）と `make`（nwcc2 自体のビルド用）
 - C コンパイラ（`cc` / `gcc`）。`Target C;` を付けたパーサは C99 でビルドできます
-- このリポジトリの nwcc（`./nwcc` および `bin/nwcc`）
+- このリポジトリの nwcc2（`./nwcc2` および `bin/nwcc2`）
 - 生成パーサをビルドするときは、`nwcclex.c` と `nwcc.h` / `nwcclex.h` のインクルードパスが必要です
 
-以下では nwcc のリポジトリを `$NWCC_ROOT` と書きます。
+以下では nwcc2 のリポジトリを `$NWCC_ROOT` と書きます。
 
 ```sh
-export NWCC_ROOT=/home/user/nwcc/nwcc
+export NWCC_ROOT=/home/user/nwcc2/nwcc2
 ```
 
-### 2.2 nwcc 自体のビルド
+### 2.2 nwcc2 自体のビルド
 
 ```sh
 make clean
@@ -113,20 +113,20 @@ make
 実際の出力:
 
 ```text
-g++ -o nwcc -g nwcc.c nwcclex.c
-cp nwcc bin/.
+g++ -o nwcc2 -g nwcc.c nwcclex.c
+cp nwcc2 bin/.
 ```
 
-`make clean` はオブジェクトファイルと一時ファイルを削除します。`nwcc.c` / `nwcclex.c` はリポジトリに含まれる生成済みファイルで、`nwcc.n` / `nwcclex.n` を変更した場合は `make` が既存の `nwcc` を使って再生成します。nwcc 自身を書き換える場合は、古い `nwcc` で生成した結果を新しい `nwcc` で再生成し、固定点（再生成結果が一致すること）を確認してください。詳しい手順は `nwcc仕様書.md` の生成コードとビルドの説明を参照してください。
+`make clean` はオブジェクトファイルと一時ファイルを削除します。`nwcc.c` / `nwcclex.c` はリポジトリに含まれる生成済みファイルで、`nwcc.n` / `nwcclex.n` を変更した場合は `make` が既存の `nwcc2` を使って再生成します。nwcc2 自身を書き換える場合は、古い `nwcc2` で生成した結果を新しい `nwcc2` で再生成し、固定点（再生成結果が一致すること）を確認してください。詳しい手順は `nwcc2仕様書.md` の生成コードとビルドの説明を参照してください。
 
 引数なしで実行すると使用方法を表示します。
 
 ```sh
-./nwcc
+./nwcc2
 ```
 
 ```text
- ./nwcc <source> [-o <output>] [--trace] 
+ ./nwcc2 <source> [-o <output>] [--trace] 
 ```
 
 終了コードは 1 です。
@@ -136,14 +136,14 @@ cp nwcc bin/.
 `Target C;` を付けた場合は C コンパイラでビルドできます。
 
 ```sh
-$NWCC_ROOT/nwcc grammar.n
+$NWCC_ROOT/nwcc2 grammar.n
 cc -std=c99 -I "$NWCC_ROOT" -o parser parser.c "$NWCC_ROOT/nwcclex.c"
 ```
 
 `Target C;` を付けない生成コードは C++ 向けです（C++ の標準ヘッダを出力します）。その場合は `g++` でビルドします。
 
 ```sh
-$NWCC_ROOT/nwcc grammar.n
+$NWCC_ROOT/nwcc2 grammar.n
 g++ -c -g parser.c
 g++ -c -g nwcclex.c -o nwcclex.o
 g++ -o parser parser.o nwcclex.o
@@ -161,7 +161,7 @@ g++ -o parser parser.o nwcclex.o
 Target C;
 Suffix hello;
 Syntax Main;
-Main = "hello" </ fprintf(pr, "Hello, nwcc!\n"); /> Eof ;
+Main = "hello" </ fprintf(pr, "Hello, nwcc2!\n"); /> Eof ;
 ```
 
 - `Target C;`: C99 コンパイラでビルドできるヘッダだけを出力します。
@@ -172,7 +172,7 @@ Main = "hello" </ fprintf(pr, "Hello, nwcc!\n"); /> Eof ;
 生成・ビルド・実行:
 
 ```sh
-$NWCC_ROOT/nwcc hello.n
+$NWCC_ROOT/nwcc2 hello.n
 cc -std=c99 -I "$NWCC_ROOT" -o hello hello.c "$NWCC_ROOT/nwcclex.c"
 printf 'hello' > greet.hello
 ./hello greet.hello
@@ -181,7 +181,7 @@ printf 'hello' > greet.hello
 出力:
 
 ```text
-Hello, nwcc!
+Hello, nwcc2!
 ```
 
 生成パーサのオプション:
@@ -192,7 +192,7 @@ cat copy.txt
 ```
 
 ```text
-Hello, nwcc!
+Hello, nwcc2!
 ```
 
 ```sh
@@ -200,7 +200,7 @@ printf 'hello' | ./hello -         # '-' は標準入力
 ```
 
 ```text
-Hello, nwcc!
+Hello, nwcc2!
 ```
 
 ```sh
@@ -210,15 +210,15 @@ Hello, nwcc!
 ```text
 > Main
 < Main
-Hello, nwcc!
+Hello, nwcc2!
 ```
 
 ### 3.2 scaffold で新しい言語を始める
 
-`nwcc new <name>` は、最小限の文法・Makefile・README を生成します。
+`nwcc2 new <name>` は、最小限の文法・Makefile・README を生成します。
 
 ```sh
-$NWCC_ROOT/nwcc new mini
+$NWCC_ROOT/nwcc2 new mini
 ls mini
 ```
 
@@ -232,7 +232,7 @@ mini.n
 生成される `mini.n`:
 
 ```c
-/* mini: generated by nwcc new */
+/* mini: generated by nwcc2 new */
 Comment "#";
 Target C;
 Suffix mini;
@@ -253,7 +253,7 @@ make test
 `make` はおおむね次の処理を行います（出力中のパスは環境に合わせて実際の絶対パスになります）。
 
 ```text
-$NWCC_ROOT/nwcc mini.n
+$NWCC_ROOT/nwcc2 mini.n
 cc -I$NWCC_ROOT -c $NWCC_ROOT/nwcclex.c -o nwcclex.o
 cc -I$NWCC_ROOT -o mini mini.c nwcclex.o
 ```
@@ -268,12 +268,12 @@ hello
 
 ### 3.3 scaffold の Makefile の形
 
-`nwcc new` が生成する Makefile は次の形です。実際の生成物では `/path/to/nwcc` の部分に、nwcc のディレクトリの絶対パスが入ります。
+`nwcc2 new` が生成する Makefile は次の形です。実際の生成物では `/path/to/nwcc2` の部分に、nwcc2 のディレクトリの絶対パスが入ります。
 
 ```make
-NWCC ?= /path/to/nwcc/nwcc
-RUNTIME ?= /path/to/nwcc/nwcclex.c
-INCLUDES = -I/path/to/nwcc
+NWCC ?= /path/to/nwcc2/nwcc2
+RUNTIME ?= /path/to/nwcc2/nwcclex.c
+INCLUDES = -I/path/to/nwcc2
 CC ?= cc
 all: mini
 mini: mini.c nwcclex.o
@@ -396,10 +396,10 @@ Syntax エントリ規則;
 
 ## 5. 機能リファレンス
 
-以下の例では、とくに断らない限り `$NWCC_ROOT` は nwcc リポジトリのパスを指します。各例の文法は `g.n` に保存し、次のようにビルドした実行ファイル `p` を使います。
+以下の例では、とくに断らない限り `$NWCC_ROOT` は nwcc2 リポジトリのパスを指します。各例の文法は `g.n` に保存し、次のようにビルドした実行ファイル `p` を使います。
 
 ```sh
-$NWCC_ROOT/nwcc g.n
+$NWCC_ROOT/nwcc2 g.n
 cc -std=c99 -I "$NWCC_ROOT" -o p g.c "$NWCC_ROOT/nwcclex.c"
 ```
 
@@ -610,7 +610,7 @@ Main = Part Eof ;
 
 ```sh
 cd grammar
-$NWCC_ROOT/nwcc main.n
+$NWCC_ROOT/nwcc2 main.n
 cc -std=c99 -I "$NWCC_ROOT" -o p main.c "$NWCC_ROOT/nwcclex.c"
 printf '%s' 'a' | ./p -
 ```
@@ -635,17 +635,27 @@ parser <source> [-o <output>] [--trace]
 | `-o <output>` | 出力ファイルを明示。`-o -` なら標準出力 |
 | `-` | 標準入力を読む（一時ファイル経由で先読み可能） |
 | `--trace` | 規則の入退場を標準エラーへ `> Rule` / `< Rule` で出力 |
+| `--trace-tokens` | 成功したトークンを `tok ID abc @1:1` の形式で出力 |
+| `--trace-backtrack` | バックトラックによる位置復元を `backtrack alt @1:1` の形式で出力 |
+| `--coverage` | 解析後に規則ごとの実行回数と未実行規則一覧を出力 |
+| `--check` | 出力ファイルを作らず文法検査のみ行う（nwcc2 自身向け） |
 | 引数なし | `OutputSuffix` が空なら REPL モード。`RdFp = stdin`, `pr = stdout`, `NwccIsRepl = 1` |
 
 出力ファイル名は、`Suffix in, out;` の場合、入力 `foo.in` に対して `foo.out` になります。入力と出力の拡張子が同じ場合は `input/output suffix error` になります。`-o` を指定すると入力拡張子のチェックを回避できます。生成途中の出力ファイルはエラー時に削除されます。
 
-### 5.8 nwcc 自身を CLI として使う
+### 5.8 nwcc2 自身を CLI として使う
 
 ```sh
-$NWCC_ROOT/nwcc grammar.n               # grammar.n -> grammar.c
-$NWCC_ROOT/nwcc -o out.c custom.grammar # 出力名と文法ファイル名を自由に指定
-$NWCC_ROOT/nwcc grammar.n --trace       # 文法の解析をトレース
-$NWCC_ROOT/nwcc new mini                # 雛形を生成
+$NWCC_ROOT/nwcc2 grammar.n                    # grammar.n -> grammar.c
+$NWCC_ROOT/nwcc2 -o out.c custom.grammar      # 出力名と文法ファイル名を自由に指定
+$NWCC_ROOT/nwcc2 --check grammar.n            # 文法検査のみ（出力なし）
+$NWCC_ROOT/nwcc2 grammar.n --trace            # 文法の解析をトレース
+$NWCC_ROOT/nwcc2 new mini                     # basic 雛形を生成
+$NWCC_ROOT/nwcc2 new calcapp --template calc  # 式・変数・REPL 付き電卓言語を生成
+$NWCC_ROOT/nwcc2 fmt -i --col 40 grammar.n    # 単一行アクションの開始列を揃える
+$NWCC_ROOT/nwcc2 test grammar.n tests         # golden test を実行
+$NWCC_ROOT/nwcc2 --runtime-dir                # nwcclex.c のあるディレクトリ
+$NWCC_ROOT/nwcc2 --cflags                     # -I<runtime-dir>
 ```
 
 - `-o` を指定すれば文法ファイルの拡張子は `.n` でなくても構いません。
@@ -679,6 +689,12 @@ $NWCC_ROOT/nwcc new mini                # 雛形を生成
 | `NwccSliceFromToken()` / `NwccSliceFree(&s)` | `TOKEN` のスナップショット取得 / 解放 |
 | `NwccIsRepl` | 引数なし・出力サフィックス空で起動された REPL 実行かどうか（1 = REPL） |
 | `OutputFileName` | 実行時に開いている出力ファイル名（エラー時削除に使用） |
+| `NwccTokPos` / `NwccTokLine` / `NwccTokCol` | 直前トークンの開始オフセット・行・列（1 起点） |
+| `NwccPosLineCol(pos, &line, &col)` | 任意オフセットを行・列へ変換する |
+| `NwccRuleName()` / `NwccRuleLine()` / `NwccRuleCol()` | 実行中の規則名と、その規則で最初に読んだトークンの行・列 |
+| `NwccErrorCount` | `RECOVER` が回収したエラー数（`NwccResetErrors()` で 0 に戻る） |
+| `NwccRecoverReport()` / `NwccRecoverSkipTo(sync, ..., NULL)` | 現在のエラーを終了せず表示する / 同期文字列まで読み飛ばす |
+| `ErrorStopBest(msg)` | 最遠失敗位置の行・列・キャレットでエラー表示して終了する（`NwccMain` が使用） |
 
 ### 5.10 共通言語部品 `nwcclex.n`
 
@@ -732,7 +748,7 @@ Main = InitVar IfKeyword NwccExpr </
 `sample.n` として保存して実行:
 
 ```sh
-$NWCC_ROOT/nwcc sample.n
+$NWCC_ROOT/nwcc2 sample.n
 cc -std=c99 -I "$NWCC_ROOT" -o sample sample.c "$NWCC_ROOT/nwcclex.c"
 printf 'IF ans * 3 + 1' > x.ex
 ./sample x.ex
@@ -744,7 +760,7 @@ ans * 3 + 1 = 7
 
 ### 5.11 再利用ヘッダ `nwcc_rt.h`
 
-`nwcc_rt.h` はヘッダオンリーの再利用ライブラリです。nwcc が生成するコードから独立して使うことも、生成パーサのランタイムから使うこともできます。
+`nwcc_rt.h` はヘッダオンリーの再利用ライブラリです。nwcc2 が生成するコードから独立して使うことも、生成パーサのランタイムから使うこともできます。
 
 - アリーナ: `NwccArena`, `NwccArenaInit`, `NwccArenaAlloc`, `NwccArenaStrdup`, `NwccArenaFree`
 - AST: `NwccNode`, `NwccNodeNew`, `NwccNodeInt`, `NwccNodeNum`, `NwccNodeStr`, `NwccNodeSym`, `NwccNodeOp`, `NwccNodeListNew`, `NwccNodeAdd`
@@ -793,6 +809,65 @@ cc -std=c99 -I "$NWCC_ROOT" -o rt rt.c
 ```
 
 ---
+
+### 5.12 nwcc2 の追加機能（チェック・診断・位置・RECOVER・ツール）
+
+詳細は `nwcc2仕様書.md` の 12 章を参照してください。ここでは使い方の要点だけを示します。
+
+#### 文法チェック `--check`
+
+```sh
+$NWCC_ROOT/nwcc2 --check grammar.n
+```
+
+- 間接左再帰はエラー（出力なし、終了コード 1）。`indirect left recursion at line N: P -> Q -> P` と表示します。
+- 未参照規則、未定義の規則/C ヘルパー、未定義のエントリ規則を警告します。
+- 空になり得るループ本体は通常の生成時にも警告します。
+
+#### 診断メッセージと位置情報
+
+- エラーは最遠失敗位置の行・列とキャレットで表示され、`"b" is missing (expected one of: "b", "c") [rule: Main]` のように期待トークンと規則スタックを含みます。
+- アクションから `NwccTokLine` / `NwccTokCol`（直前トークンの位置）、`NwccRuleName()` / `NwccRuleLine()`（実行中の規則と最初のトークン位置）、`NwccPosLineCol(pos, &line, &col)` を使えます。
+
+#### 複数エラー回収 `RECOVER`
+
+```text
+Main = { stmt } Eof ;
+stmt = RECOVER(good, ";") ;
+good = "ok" ";" ;
+```
+
+`RECOVER(Term, "同期1", ...)` は `Term` が失敗すると診断を出力して同期文字列まで（文字列リテラル内は無視して）読み飛ばし、解析を続けます。入力末尾では回収せず失敗を返すので `{ ... }` の終了条件になります。回収したエラー数は `NwccErrorCount` に入り、`NwccMain()` は 1 を返します。
+
+#### `Operators` と `NoActionCommit`
+
+```text
+Operators "<=", "<", "=", "+", "and";
+Suffix in, out;
+Syntax Main;
+Main = { OP } Eof ;
+```
+
+- `Operators` で登録した演算子は組み込み字句 `OP` が最長一致（英数字で終わる語は単語境界つき）で読み、`TOKEN` に格納します。`Suffix` の前か `Syntax ...;` の後に書きます。
+- `NoActionCommit;` を置くと、アクション実行による枝のコミットを無効化します（副作用後にバックトラックしたい場合）。
+
+#### トレースとカバレッジ
+
+```sh
+./parser --trace-tokens input.in
+./parser --trace-backtrack input.in
+./parser --coverage input.in
+```
+
+#### テンプレート・整形・テストランナ
+
+```sh
+$NWCC_ROOT/nwcc2 new calcapp --template calc   # _rt.h / _rt.c 付きの動く電卓言語
+$NWCC_ROOT/nwcc2 fmt -i --col 40 grammar.n    # 単一行アクションの列を揃える
+$NWCC_ROOT/nwcc2 test grammar.n tests         # golden test
+```
+
+`nwcc2 test` は `tests/` の `<base>.<入力拡張子>` を `parser -` で実行し、`<base>.expected`（標準出力一致）または `<base>.err`（標準エラーに含まれる文字列）で判定します。文法と同じ場所の `<base>_rt.c` は自動で追加リンクします。
 
 ## 6. 言語を実際に作る手順（組み合わせ編）
 
@@ -1019,7 +1094,7 @@ void CalcPrintValue(void)
 #### 6.3.6 `Makefile`
 
 ```make
-NWCC ?= $(NWCC_ROOT)/nwcc
+NWCC ?= $(NWCC_ROOT)/nwcc2
 RUNTIME ?= $(NWCC_ROOT)/nwcclex.c
 INCLUDES = -I$(NWCC_ROOT)
 CC ?= cc
@@ -1052,7 +1127,7 @@ clean:
 `calc/` ディレクトリで、`NWCC_ROOT` を環境変数として渡してビルドします。
 
 ```sh
-export NWCC_ROOT=/path/to/nwcc/nwcc
+export NWCC_ROOT=/path/to/nwcc2/nwcc2
 cd calc
 make
 ```
@@ -1060,7 +1135,7 @@ make
 `make` の出力例（`$NWCC_ROOT` は実際の絶対パスに展開されます）:
 
 ```text
-$NWCC_ROOT/nwcc calc.n
+$NWCC_ROOT/nwcc2 calc.n
 cc -I$NWCC_ROOT -std=c99 -c calc.c -o calc.o
 cc -I$NWCC_ROOT -std=c99 -c $NWCC_ROOT/nwcclex.c -o nwcclex.o
 cc -I$NWCC_ROOT -std=c99 -c calc_rt.c -o calc_rt.o
@@ -1159,7 +1234,7 @@ print "hello";
 実行と生成結果:
 
 ```sh
-$NWCC_ROOT/nwcc mg.n
+$NWCC_ROOT/nwcc2 mg.n
 cc -std=c99 -I "$NWCC_ROOT" -o mg mg.c "$NWCC_ROOT/nwcclex.c"
 printf 'print "hello";\n' > hello.src
 ./mg hello.src
@@ -1328,7 +1403,7 @@ Main = "a" Eof ;
 
 ### 8.4 デバッグの進め方
 
-1. まず最小の文法で `nwcc` → コンパイル → 実行を通す。
+1. まず最小の文法で `nwcc2` → コンパイル → 実行を通す。
 2. 規則を 1 つ追加するごとに生成・コンパイルし、`--trace` でどの規則まで進んだか確認する。
 3. アクション内で値を確認したい場合は、`fprintf(stderr, ...)` で `TOKEN` や `ErrorFlg` を出す。
 4. バックトラックが絡む問題は、アクションをコメントアウトして構文だけを試す。アクションはコミットを起こすため、構文の失敗と副作用の失敗を切り分ける。
@@ -1339,7 +1414,7 @@ Main = "a" Eof ;
 ## 9. 既知の制限と注意点
 
 - バックトラックは選択・省略・繰り返しで機能しますが、枝の中でアクションを実行するとその枝はコミット扱いになり後戻りしません。副作用を避けたい先読みには `&` / `!` を使ってください（先読み内のアクションは生成時に省略されます）。
-- 左再帰の静的検出は規則先頭の直接的な自己参照が対象です。間接左再帰などは検出されない場合があり、実行時は `too deep nesting` になります。
+- 左再帰は規則先頭の直接的な自己参照を生成時に検出します。間接左再帰は `--check` と通常生成時に規則先行グラフの循環としてエラーにしますが、nullable な規則呼び出しをまたぐ経路などは近似のため見逃す場合があります（実行時は `too deep nesting`）。
 - 型付き規則は使用前に定義する必要があります。ラベル捕捉 `x:Rule` は型付き規則の呼び出し専用です。
 - `Include "file.n";` は行頭単独行のテキスト展開です。アクション内に同じ形式の行があると展開対象になり得ます。
 - `BlockComment` は設定したデリミタの非ネストのみです（`/* */` は従来どおりネスト対応）。
@@ -1352,7 +1427,7 @@ Main = "a" Eof ;
 - 文法ファイルの入力拡張子は既定で `Suffix` に一致する必要があります（`-o` を使えば任意拡張子の文法ファイルを扱えます）。
 - `NwccExpr` は数値式専用で、`&&`/`||` は短絡評価しません。
 - アクションだけの規則は常に成功します。失敗を返したい場合は C ヘルパ側で状態を持つか `ErrorStop` を使ってください。
-- `ErrorStop` は出力ファイルを閉じて削除し、プロセスを終了します。REPL で継続したい場合は呼ばないでください。
+- `ErrorStop` は出力ファイルを閉じて削除し、プロセスを終了します。REPL で継続したい場合は呼ばないでください。複数エラーを報告したい場合は `RECOVER(...)` を使います（実行済みアクションの副作用は戻りません）。
 
 ---
 
@@ -1370,16 +1445,16 @@ make test
 ok   HEXNUM and BINNUM are available as builtins
 ok   Include directive expands grammar fragments
 ok   -o allows arbitrary grammar filenames
-ok   nwcc new scaffolds a buildable language
+ok   nwcc2 new scaffolds a buildable language
 ok   nwcc_rt.h arena, AST, REPL and precedence helpers
 ok   nwcclex common keyword/op/RunSource/variable helpers
 ok   reusable NwccExpr grammar builds and evaluates expressions
 ok   NwccRunSource handles REPL continuation lines
 -----
-51 passed, 0 failed
+63 passed, 0 failed
 ```
 
-`make test` は自己ホストの固定点一致（`nwcc.c` / `nwcclex.c` が再生成結果とバイト一致）、4 つの example（tiny-basic / tiny-forth / tiny-pascal / tiny-scheme）、バックトラック・先読み・型付き規則・字句ディレクティブ・Include・scaffold、共通言語部品（`NwccExpr` 式文法・キーワード/演算子照合・`NwccRunSource`）などの回帰テスト（全 51 項目）を含みます。
+`make test` は自己ホストの固定点一致（`nwcc.c` / `nwcclex.c` が再生成結果とバイト一致）、4 つの example（tiny-basic / tiny-forth / tiny-pascal / tiny-scheme）、バックトラック・先読み・型付き規則・字句ディレクティブ・Include・scaffold、共通言語部品（`NwccExpr` 式文法・キーワード/演算子照合・`NwccRunSource`）、nwcc2 の追加機能（`--check` リンタ、診断・位置情報、トレース/カバレッジ、`Operators`、`NoActionCommit`、`RECOVER`、`fmt`、`test`、calc テンプレート）などの回帰テスト（全 63 項目）を含みます。
 
 個別の example をテストする場合:
 
@@ -1397,8 +1472,8 @@ make -C example/tiny-scheme test
 ## 11. ファイル構成
 
 ```text
-nwcc/
-├── nwcc.n              # nwcc 自身の文法（生成器）
+nwcc2/
+├── nwcc.n              # nwcc2 自身の文法（生成器）
 ├── nwcclex.n           # 字句解析・実行時ライブラリ + 共通言語部品 (NwccExpr など) の生成元
 ├── nwcc.c / nwcclex.c  # 生成済みコード（自己ホスト。nwcclex.c は C99 互換）
 ├── nwcc.h / nwcclex.h  # 実行時ヘッダ
@@ -1408,10 +1483,10 @@ nwcc/
 ├── Makefile
 ├── README.md
 ├── bin/
-│   └── nwcc            # make でコピーされる実行ファイル
+│   └── nwcc2            # make でコピーされる実行ファイル
 ├── docs/
-│   ├── nwcc仕様書.md
-│   ├── nwcc使用手引書.md   # この文書
+│   ├── nwcc2仕様書.md
+│   ├── nwcc2使用手引書.md   # この文書
 │   └── tiny-pascal作成手引き書.md
 ├── tests/
 │   ├── Makefile
@@ -1429,7 +1504,7 @@ nwcc/
 
 ## 12. 関連資料
 
-- `docs/nwcc仕様書.md`: 文法、組み込み字句、実行時 API、生成コード構造の完全な仕様
+- `docs/nwcc2仕様書.md`: 文法、組み込み字句、実行時 API、生成コード構造の完全な仕様
 - `docs/tiny-pascal作成手引き書.md`: コード生成方式の実装チュートリアル
 - `README.md`: ビルド方法と概要
 - `example/tiny-*/README.md`, `example/tiny-*/tiny-*仕様書.md`, `example/tiny-*/tiny-*使用手引書.md`: 実装例

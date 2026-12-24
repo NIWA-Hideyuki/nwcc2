@@ -22,10 +22,10 @@ tiny-basic を「ビルドして、書いて、実行する」ための手引き
 
 ## 1. tiny-basic とは
 
-tiny-basic は、nwcc (コンパイラ・コンパイラ) の `.n` 文法から生成される BASIC 系の小規模言語です。`tiny-forth` と同じ方式で、EBNF 規則のアクションが実行ノード (AST) を組み立て、`basic_runtime.c` が解釈実行します。
+tiny-basic は、nwcc2 (コンパイラ・コンパイラ) の `.n` 文法から生成される BASIC 系の小規模言語です。`tiny-forth` と同じ方式で、EBNF 規則のアクションが実行ノード (AST) を組み立て、`basic_runtime.c` が解釈実行します。
 
 ```
-tiny-basic.n (EBNF)  --(nwcc)-->  再帰下降パーサ  --(アクション)-->  AST
+tiny-basic.n (EBNF)  --(nwcc2)-->  再帰下降パーサ  --(アクション)-->  AST
                                                        --(basic_runtime.c)-->  実行結果
 ```
 
@@ -45,7 +45,7 @@ tiny-basic.n (EBNF)  --(nwcc)-->  再帰下降パーサ  --(アクション)--> 
 
 - C++ コンパイラ (`g++` 推奨)
 - `make`
-- リポジトリの nwcc バイナリ (Makefile の既定は `../../nwcc`)
+- リポジトリの nwcc2 バイナリ (Makefile の既定は `../../nwcc2`)
 
 ### 2.2 ビルド
 
@@ -57,7 +57,7 @@ make
 `make` は次の処理を行います。
 
 ```sh
-../../nwcc tiny-basic.n           # tiny-basic.c を生成
+../../nwcc2 tiny-basic.n           # tiny-basic.c を生成
 g++ -c -g tiny-basic.c -o tiny-basic.o
 g++ -c -g nwcclex.c -o nwcclex.o
 g++ -c -g basic_runtime.c -o basic_runtime.o
@@ -806,7 +806,7 @@ end
 
 ### 7.2 構文エラー
 
-構文エラーは nwcc の生成パーサが報告し、exit code 1 で終了します。次の内容で `bad.bas` を作成します:
+構文エラーは nwcc2 の生成パーサが報告し、exit code 1 で終了します。次の内容で `bad.bas` を作成します:
 
 ```basic
 print (1 + 2
@@ -925,13 +925,13 @@ a(1) =  7
 
 ```text
 example/tiny-basic/
-├── tiny-basic.n          # nwcc 文法 (EBNF + AST 構築アクション)
-├── tiny-basic.c          # nwcc が生成したパーサ
+├── tiny-basic.n          # nwcc2 文法 (EBNF + AST 構築アクション)
+├── tiny-basic.c          # nwcc2 が生成したパーサ
 ├── tiny-basic.o
 ├── tiny-basic            # インタプリタの実行バイナリ
 ├── basic_runtime.c       # 解釈ランタイム (値/配列/AST/実行/REPL)
 ├── basic_runtime.h       # マッチャ・アクションの宣言
-├── nwcclex.c             # nwcc ランタイム (生成コードのドライバが REPL を起動)
+├── nwcclex.c             # nwcc2 ランタイム (生成コードのドライバが REPL を起動)
 ├── nwcclex.h
 ├── nwcc.h
 ├── nwcc_rt.h             # 再利用ランタイムのコピー

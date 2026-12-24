@@ -14,10 +14,33 @@
 #endif
 
 extern int  NwccCommitCount;
+extern int  NwccErrorCount;
 extern int  NwccTrace;
+extern int  NwccTraceTokens;
+extern int  NwccTraceBacktrack;
+extern int  NwccCoverage;
+extern int  NwccCheckOnly;
 extern int  NwccArgc;
 extern char** NwccArgv;
 extern int  NwccIsRepl;
+
+extern long NwccTokPos;
+extern int  NwccTokLine;
+extern int  NwccTokCol;
+extern void NwccPosLineCol(long pos, int* line, int* col);
+extern void NwccSetTokPos(long pos);
+extern void NwccTraceTok(const char* kind);
+extern const char* NwccRuleName(void);
+extern int  NwccRuleLine(void);
+extern int  NwccRuleCol(void);
+extern void NwccCoverRegister(const char* name);
+extern void NwccCoverCount(const char* name);
+extern void NwccCoverDump(void);
+extern void NwccTraceBacktrackStep(const char* what, long pos);
+extern void ErrorStopBest(const char* msg);
+extern void NwccRecoverReport(void);
+extern void NwccRecoverSkipTo(const char* first, ...);
+extern void NwccSourceSwapped(void);
 
 extern void NwccCommit(void);
 extern void NwccResetErrors(void);
@@ -106,6 +129,8 @@ extern char OutputFileName[];
 
 extern int HEXNUM(void);
 extern int BINNUM(void);
+extern int OP(void);
+extern void NwccAddOperator(const char* s);
 
 #define	TOKEN_LEN	4096
 

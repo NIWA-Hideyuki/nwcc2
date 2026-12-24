@@ -2,7 +2,7 @@
 
 ## 1. 概要
 
-`tiny-basic` は nwcc で生成される BASIC 系の小規模言語です。`example/tiny-basic/` に配置され、`tiny-forth` と同じ方式で nwcc の `.n` 文法ファイル（`tiny-basic.n`）から再帰下降パーサを生成します。各 EBNF 規則の `</ ... />` アクションが実行ノード (AST) を組み立て、`basic_runtime.c` が解釈実行します。ファイル実行と REPL の両方に対応しています。
+`tiny-basic` は nwcc2 で生成される BASIC 系の小規模言語です。`example/tiny-basic/` に配置され、`tiny-forth` と同じ方式で nwcc2 の `.n` 文法ファイル（`tiny-basic.n`）から再帰下降パーサを生成します。各 EBNF 規則の `</ ... />` アクションが実行ノード (AST) を組み立て、`basic_runtime.c` が解釈実行します。ファイル実行と REPL の両方に対応しています。
 
 この文書は `tiny-basic.n` の EBNF 規則から導いた構文を記述したものです。ビルド・実行手順は `README.md` を参照してください。旧コンパイラ版（BASIC → C 変換）の文法は `tiny-basic-compiler.n` に保存されています。
 
@@ -236,6 +236,6 @@ program = { statement } ;
 
 ### 補足
 
-- 語彙は `basic_runtime.c` の `bk_read_token()` が `RdFp` から読み、`toks[]` にファイル位置付きで格納する。nwcc の `{ ... }` ループは `ftell(RdFp)` で終了判定するため、マッチャは `bk_sync()` でカーソルをトークン位置に同期する。
+- 語彙は `basic_runtime.c` の `bk_read_token()` が `RdFp` から読み、`toks[]` にファイル位置付きで格納する。nwcc2 の `{ ... }` ループは `ftell(RdFp)` で終了判定するため、マッチャは `bk_sync()` でカーソルをトークン位置に同期する。
 - 実行時エラーは `bk_error()` が `longjmp` し、`bk_exec_root()` が行単位で復帰する。
 - 旧コンパイラ版（BASIC → C）の文法は `tiny-basic-compiler.n` に保存してある。そちらは `Suffix bas, c;` で、先頭アクションに手書きの `ParseStatement()` 群を持つ。

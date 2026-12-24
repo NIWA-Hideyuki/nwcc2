@@ -352,8 +352,8 @@ extern int Program();
 NwccResetLexerConfig();
 NwccResetErrors();
 ErrorFlg=Program();
-if(ErrorFlg) ErrorStopMsg(NwccGetErrorMsg());
-return 0;
+if(ErrorFlg) ErrorStopBest(NwccGetErrorMsg());
+return NwccErrorCount > 0 ? 1 : 0;
 }
 
 int Program()
@@ -537,6 +537,7 @@ NwccCommit();
 _nwcc_seq_end_4: ;
 }
 if (ErrorFlg && NwccCommitCount == _nwcc_opt_commit) {
+NwccTraceBacktrackStep("optional", _nwcc_opt_pos);
 FilePointResume(_nwcc_opt_pos);
 ErrorFlg = 0; MESG = NULL;
 }
@@ -603,6 +604,7 @@ _nwcc_seq_end_6: ;
 }
 if (ErrorFlg) {
  if (NwccCommitCount == _nwcc_loop_commit) {
+  NwccTraceBacktrackStep("loop", _nwcc_loop_pos);
   FilePointResume(_nwcc_loop_pos);
   ErrorFlg = 0; MESG = NULL;
  } else {
@@ -754,6 +756,7 @@ if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_9; }
 _nwcc_seq_end_9: ;
 }
 if (ErrorFlg && NwccCommitCount == _nwcc_opt_commit) {
+NwccTraceBacktrackStep("optional", _nwcc_opt_pos);
 FilePointResume(_nwcc_opt_pos);
 ErrorFlg = 0; MESG = NULL;
 }
@@ -859,6 +862,7 @@ if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_11; }
 }
 _nwcc_seq_end_11: ;
 if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+NwccTraceBacktrackStep("alt", _nwcc_alt_pos);
 FilePointResume(_nwcc_alt_pos);
 ErrorFlg=0; MESG=NULL;
 ErrorFlg = COMP("write");
@@ -939,6 +943,7 @@ if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_13; }
 }
 _nwcc_seq_end_13: ;
 if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+NwccTraceBacktrackStep("alt", _nwcc_alt_pos);
 FilePointResume(_nwcc_alt_pos);
 ErrorFlg=0; MESG=NULL;
 ErrorFlg = COMP("writeln");
@@ -1032,6 +1037,7 @@ NwccCommit();
 }
 _nwcc_seq_end_17: ;
 if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+NwccTraceBacktrackStep("alt", _nwcc_alt_pos);
 FilePointResume(_nwcc_alt_pos);
 ErrorFlg=0; MESG=NULL;
 ErrorFlg = COMP("<>");
@@ -1046,6 +1052,7 @@ NwccCommit();
 _nwcc_seq_end_18: ;
 }
 if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+NwccTraceBacktrackStep("alt", _nwcc_alt_pos);
 FilePointResume(_nwcc_alt_pos);
 ErrorFlg=0; MESG=NULL;
 ErrorFlg = COMP("<=");
@@ -1060,6 +1067,7 @@ NwccCommit();
 _nwcc_seq_end_19: ;
 }
 if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+NwccTraceBacktrackStep("alt", _nwcc_alt_pos);
 FilePointResume(_nwcc_alt_pos);
 ErrorFlg=0; MESG=NULL;
 ErrorFlg = COMP(">=");
@@ -1074,6 +1082,7 @@ NwccCommit();
 _nwcc_seq_end_20: ;
 }
 if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+NwccTraceBacktrackStep("alt", _nwcc_alt_pos);
 FilePointResume(_nwcc_alt_pos);
 ErrorFlg=0; MESG=NULL;
 ErrorFlg = COMP("<");
@@ -1088,6 +1097,7 @@ NwccCommit();
 _nwcc_seq_end_21: ;
 }
 if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+NwccTraceBacktrackStep("alt", _nwcc_alt_pos);
 FilePointResume(_nwcc_alt_pos);
 ErrorFlg=0; MESG=NULL;
 ErrorFlg = COMP(">");
@@ -1116,6 +1126,7 @@ if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_16; }
 _nwcc_seq_end_16: ;
 }
 if (ErrorFlg && NwccCommitCount == _nwcc_opt_commit) {
+NwccTraceBacktrackStep("optional", _nwcc_opt_pos);
 FilePointResume(_nwcc_opt_pos);
 ErrorFlg = 0; MESG = NULL;
 }
@@ -1158,6 +1169,7 @@ NwccCommit();
 }
 _nwcc_seq_end_24: ;
 if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+NwccTraceBacktrackStep("alt", _nwcc_alt_pos);
 FilePointResume(_nwcc_alt_pos);
 ErrorFlg=0; MESG=NULL;
 ErrorFlg = COMP("-");
@@ -1173,6 +1185,7 @@ _nwcc_seq_end_25: ;
 }
 }
 if (ErrorFlg && NwccCommitCount == _nwcc_opt_commit) {
+NwccTraceBacktrackStep("optional", _nwcc_opt_pos);
 FilePointResume(_nwcc_opt_pos);
 ErrorFlg = 0; MESG = NULL;
 }
@@ -1210,6 +1223,7 @@ NwccCommit();
 }
 _nwcc_seq_end_27: ;
 if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+NwccTraceBacktrackStep("alt", _nwcc_alt_pos);
 FilePointResume(_nwcc_alt_pos);
 ErrorFlg=0; MESG=NULL;
 ErrorFlg = COMP("-");
@@ -1224,6 +1238,7 @@ NwccCommit();
 _nwcc_seq_end_28: ;
 }
 if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+NwccTraceBacktrackStep("alt", _nwcc_alt_pos);
 FilePointResume(_nwcc_alt_pos);
 ErrorFlg=0; MESG=NULL;
 ErrorFlg = COMP("or");
@@ -1253,6 +1268,7 @@ _nwcc_seq_end_26: ;
 }
 if (ErrorFlg) {
  if (NwccCommitCount == _nwcc_loop_commit) {
+  NwccTraceBacktrackStep("loop", _nwcc_loop_pos);
   FilePointResume(_nwcc_loop_pos);
   ErrorFlg = 0; MESG = NULL;
  } else {
@@ -1316,6 +1332,7 @@ NwccCommit();
 }
 _nwcc_seq_end_32: ;
 if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+NwccTraceBacktrackStep("alt", _nwcc_alt_pos);
 FilePointResume(_nwcc_alt_pos);
 ErrorFlg=0; MESG=NULL;
 ErrorFlg = COMP("div");
@@ -1330,6 +1347,7 @@ NwccCommit();
 _nwcc_seq_end_33: ;
 }
 if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+NwccTraceBacktrackStep("alt", _nwcc_alt_pos);
 FilePointResume(_nwcc_alt_pos);
 ErrorFlg=0; MESG=NULL;
 ErrorFlg = COMP("mod");
@@ -1344,6 +1362,7 @@ NwccCommit();
 _nwcc_seq_end_34: ;
 }
 if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+NwccTraceBacktrackStep("alt", _nwcc_alt_pos);
 FilePointResume(_nwcc_alt_pos);
 ErrorFlg=0; MESG=NULL;
 ErrorFlg = COMP("and");
@@ -1373,6 +1392,7 @@ _nwcc_seq_end_31: ;
 }
 if (ErrorFlg) {
  if (NwccCommitCount == _nwcc_loop_commit) {
+  NwccTraceBacktrackStep("loop", _nwcc_loop_pos);
   FilePointResume(_nwcc_loop_pos);
   ErrorFlg = 0; MESG = NULL;
  } else {
@@ -1424,6 +1444,7 @@ NwccCommit();
 }
 _nwcc_seq_end_36: ;
 if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+NwccTraceBacktrackStep("alt", _nwcc_alt_pos);
 FilePointResume(_nwcc_alt_pos);
 ErrorFlg=0; MESG=NULL;
 ErrorFlg = COMP("true");
@@ -1438,6 +1459,7 @@ NwccCommit();
 _nwcc_seq_end_37: ;
 }
 if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+NwccTraceBacktrackStep("alt", _nwcc_alt_pos);
 FilePointResume(_nwcc_alt_pos);
 ErrorFlg=0; MESG=NULL;
 ErrorFlg = COMP("false");
@@ -1452,6 +1474,7 @@ NwccCommit();
 _nwcc_seq_end_38: ;
 }
 if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+NwccTraceBacktrackStep("alt", _nwcc_alt_pos);
 FilePointResume(_nwcc_alt_pos);
 ErrorFlg=0; MESG=NULL;
 ErrorFlg = COMP("rnd");
@@ -1466,6 +1489,7 @@ NwccCommit();
 _nwcc_seq_end_39: ;
 }
 if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+NwccTraceBacktrackStep("alt", _nwcc_alt_pos);
 FilePointResume(_nwcc_alt_pos);
 ErrorFlg=0; MESG=NULL;
 ErrorFlg = COMP("inkey");
@@ -1480,6 +1504,7 @@ NwccCommit();
 _nwcc_seq_end_40: ;
 }
 if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+NwccTraceBacktrackStep("alt", _nwcc_alt_pos);
 FilePointResume(_nwcc_alt_pos);
 ErrorFlg=0; MESG=NULL;
 extern int VarRef();
@@ -1493,6 +1518,7 @@ if(!ErrorFlg){
 _nwcc_seq_end_41: ;
 }
 if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+NwccTraceBacktrackStep("alt", _nwcc_alt_pos);
 FilePointResume(_nwcc_alt_pos);
 ErrorFlg=0; MESG=NULL;
 extern int PNum();
@@ -1508,6 +1534,7 @@ NwccCommit();
 _nwcc_seq_end_42: ;
 }
 if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+NwccTraceBacktrackStep("alt", _nwcc_alt_pos);
 FilePointResume(_nwcc_alt_pos);
 ErrorFlg=0; MESG=NULL;
 extern int NUM();
@@ -1523,6 +1550,7 @@ NwccCommit();
 _nwcc_seq_end_43: ;
 }
 if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+NwccTraceBacktrackStep("alt", _nwcc_alt_pos);
 FilePointResume(_nwcc_alt_pos);
 ErrorFlg=0; MESG=NULL;
 ErrorFlg = COMP("(");
@@ -1557,12 +1585,31 @@ NwccTraceLeave("Factor");
 return ErrorFlg;
 }
 
+static void NwccCoverRegisterAll(void)
+{
+    NwccCoverRegister("Program");
+    NwccCoverRegister("Block");
+    NwccCoverRegister("Declarations");
+    NwccCoverRegister("Compound");
+    NwccCoverRegister("Statement");
+    NwccCoverRegister("Assignment");
+    NwccCoverRegister("IfStmt");
+    NwccCoverRegister("WhileStmt");
+    NwccCoverRegister("WriteStmt");
+    NwccCoverRegister("WritelnStmt");
+    NwccCoverRegister("Empty");
+    NwccCoverRegister("Expr");
+    NwccCoverRegister("SimpleExpr");
+    NwccCoverRegister("Term");
+    NwccCoverRegister("Factor");
+}
+
 #if defined(__GNUC__)
 extern int NwccScaffoldCommand(int argc, char** argv) __attribute__((weak));
 #endif
 static void NwccUsage(const char* argv0)
 {
-    fprintf(stderr, " %s <source> [-o <output>] [--trace] \n", argv0);
+    fprintf(stderr, " %s <source> [-o <output>] [--trace] [--trace-tokens] [--trace-backtrack] [--coverage] [--check] \n", argv0);
 }
 
 int main(int argc, char** argv)
@@ -1574,15 +1621,16 @@ int main(int argc, char** argv)
     size_t base_len, out_len;
     int first;
     int i;
+    int rc;
 
     NwccArgc = argc;
     NwccArgv = argv;
 
-    if (argc >= 2 && strcmp(argv[1], "new") == 0) {
+    if (argc >= 2 && (strcmp(argv[1], "new") == 0 || strcmp(argv[1], "--runtime-dir") == 0 || strcmp(argv[1], "--cflags") == 0 || strcmp(argv[1], "fmt") == 0 || strcmp(argv[1], "test") == 0)) {
 #if defined(__GNUC__)
         if (NwccScaffoldCommand != NULL) return NwccScaffoldCommand(argc, argv);
 #endif
-        fprintf(stderr, "new command is not supported by this parser \n");
+        fprintf(stderr, "%s is not supported by this parser \n", argv[1]);
         return 1;
     }
 
@@ -1597,6 +1645,14 @@ int main(int argc, char** argv)
             outpath = argv[++i];
         } else if (strcmp(argv[i], "--trace") == 0) {
             NwccTrace = 1;
+        } else if (strcmp(argv[i], "--trace-tokens") == 0) {
+            NwccTraceTokens = 1;
+        } else if (strcmp(argv[i], "--trace-backtrack") == 0) {
+            NwccTraceBacktrack = 1;
+        } else if (strcmp(argv[i], "--coverage") == 0) {
+            NwccCoverage = 1;
+        } else if (strcmp(argv[i], "--check") == 0) {
+            NwccCheckOnly = 1;
         } else if (strcmp(argv[i], "-") == 0) {
             if (inpath != NULL) { NwccUsage(argv[0]); exit(1); }
             inpath = "-";
@@ -1657,7 +1713,13 @@ int main(int argc, char** argv)
         strncpy(NwccInputFileName, inpath, MAXPATHLEN);
     }
     NwccInputFileName[MAXPATHLEN] = '\0';
-    if (outpath != NULL) {
+    if (NwccCheckOnly) {
+        OutputFileName[0] = '\0';
+        if ((pr = tmpfile()) == NULL) {
+            fprintf(stderr, "cannot create temporary file \n");
+            exit(1);
+        }
+    } else if (outpath != NULL) {
         if (strcmp(outpath, "-") == 0) {
             pr = stdout;
         } else {
@@ -1701,8 +1763,10 @@ int main(int argc, char** argv)
         }
     }
 
-    NwccMain();
+    NwccCoverRegisterAll();
+    rc = NwccMain();
+    if (NwccCoverage) NwccCoverDump();
     if (pr != NULL && pr != stdout) fclose(pr);
     if (RdFp != NULL && RdFp != stdin) fclose(RdFp);
-    return 0;
+    return rc;
 }

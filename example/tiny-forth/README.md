@@ -1,7 +1,7 @@
-# tiny-forth (nwcc example)
+# tiny-forth (nwcc2 example)
 
 `tiny-forth` is a small Forth-like language built with nwcc. The grammar in
-`tiny-forth.n` is plain EBNF; nwcc generates a recursive-descent parser from it,
+`tiny-forth.n` is plain EBNF; nwcc2 generates a recursive-descent parser from it,
 and the parser's actions build an execution tree (AST) that `tf_runtime.c`
 interprets. It runs as an **interpreter with a REPL** — the same style as the
 sibling `tiny-scheme` example.
@@ -15,7 +15,7 @@ sibling `tiny-scheme` example.
 
 ```sh
 cd example/tiny-forth
-make          # ../../nwcc tiny-forth.n && g++ ... (生成: tiny-forth.c -> tiny-forth)
+make          # ../../nwcc2 tiny-forth.n && g++ ... (生成: tiny-forth.c -> tiny-forth)
 ```
 
 ## Usage
@@ -80,9 +80,9 @@ output against `tests/*.expected`. All 14 tests pass, including `err_recovery`
 
 ## Files
 
-- `tiny-forth.n`: nwcc grammar (EBNF rules + `</ ... />` actions that build the AST)
+- `tiny-forth.n`: nwcc2 grammar (EBNF rules + `</ ... />` actions that build the AST)
 - `tf_runtime.c`: interpreter runtime (stack, primitives, tokenizer, AST, REPL)
-- `nwcclex.c` / `nwcclex.h` / `nwcc.h` / `nwcc_rt.h`: nwcc runtime copies. The
+- `nwcclex.c` / `nwcclex.h` / `nwcc.h` / `nwcc_rt.h`: nwcc2 runtime copies. The
   generated parser driver starts the REPL for no-argument invocations
   (`RdFp = stdin`); no local patches are needed.
 - `tiny-forth使用手引書.md`: user manual (Japanese)
