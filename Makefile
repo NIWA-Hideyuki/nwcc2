@@ -1,3 +1,6 @@
+# 初回ビルド (nwcc2 バイナリが無い場合) は同梱の nwcc.c/nwcclex.c から stage0 を作る。
+STAGE0 = if [ ! -x ./nwcc2 ]; then g++ -o nwcc2 -g nwcc.c nwcclex.c && cp nwcc2 bin/.; fi
+
 all	: nwcc2
 
 nwcc2	: nwcc.o nwcclex.o
@@ -5,6 +8,7 @@ nwcc2	: nwcc.o nwcclex.o
 	cp nwcc2 bin/.
 
 nwcc.o	:	nwcc.c nwcc.h nwcclex.h
+	@$(STAGE0)
 	./nwcc2 nwcc.n
 	#indent nwcc.c
 	g++ -c -g   nwcc.c
@@ -13,10 +17,12 @@ nwcclex.o	:	nwcclex.c nwcclex.h nwcc.h
 	g++ -c -g   nwcclex.c
 
 nwcc.c		:	nwcc.n
+	@$(STAGE0)
 	./nwcc2 nwcc.n
 	#indent nwcc.c
 
 nwcclex.c		:	nwcclex.n
+	@$(STAGE0)
 	./nwcc2 nwcclex.n
 	#indent nwcclex.c
 
