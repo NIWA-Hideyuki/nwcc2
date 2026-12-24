@@ -652,7 +652,7 @@ $NWCC_ROOT/nwcc2 --check grammar.n            # 文法検査のみ（出力な�
 $NWCC_ROOT/nwcc2 grammar.n --trace            # 文法の解析をトレース
 $NWCC_ROOT/nwcc2 new mini                     # basic 雛形を生成
 $NWCC_ROOT/nwcc2 new calcapp --template calc  # 式・変数・REPL 付き電卓言語を生成
-$NWCC_ROOT/nwcc2 fmt -i --col 40 grammar.n    # 単一行アクションの開始列を揃える
+$NWCC_ROOT/nwcc2 fmt -i --col 40 grammar.n    # 単一行アクションの列を揃える（--col は 16〜1000）
 $NWCC_ROOT/nwcc2 test grammar.n tests         # golden test を実行
 $NWCC_ROOT/nwcc2 --runtime-dir                # nwcclex.c のあるディレクトリ
 $NWCC_ROOT/nwcc2 --cflags                     # -I<runtime-dir>
@@ -724,7 +724,7 @@ $NWCC_ROOT/nwcc2 --cflags                     # -I<runtime-dir>
 - 数値（`FNUM`/`NUM`）、識別子（変数）、`true`/`false` に対応します。
 - 式木は `NwccExprRoot()`、評価値は `NwccExprEvalRoot(&err)` / `NwccExprValue(node, &err)` で取得します。
 - 変数は `NwccExprVarSet(name, v)` / `NwccExprVarGet(name, &v)` / `NwccExprVarsClear()` で管理します。
-- `NwccExprReset()` は式ビルダの状態を初期化します。同じ文法で複数回 `NwccExpr` を使う場合は、各回の前に呼び出してください。
+- `NwccExprReset()` は式ビルダの状態を初期化し、前回の式木を解放します。同じ文法で複数回 `NwccExpr` を使う場合は、各回の前に呼び出してください。評価の再帰深さは 4096 までで、それを超える式は `err` を 1 にしてエラーになります（テンプレートの `sc_run` は `Program()` の後に `NwccExprReset()` を呼んで最後の式木も解放します）。
 - `%`/`mod` は整数剰余、`&&`/`||` は両辺を評価します（短絡評価なし）。
 - 数値式専用です。文字列や言語固有の組み込み関数が必要な場合は、自前の式規則を書くか `NwccExprPrimary` を参考に拡張してください。
 
@@ -837,7 +837,7 @@ stmt = RECOVER(good, ";") ;
 good = "ok" ";" ;
 ```
 
-`RECOVER(Term, "同期1", ...)` は `Term` が失敗すると診断を出力して同期文字列まで（文字列リテラル内は無視して）読み飛ばし、解析を続けます。入力末尾では回収せず失敗を返すので `{ ... }` の終了条件になります。回収したエラー数は `NwccErrorCount` に入り、`NwccMain()` は 1 を返します。
+`RECOVER(Term, "同期1", ...)` は `Term` が失敗すると診断を出力して同期文字列まで（文字列リテラル内は無視して）読み飛ばし、解析を続けます。入力末尾では回収せず失敗を返すので `{ ... }` の終了条件になります。同期文字列は 1 つ以上（最大 32 個、各 1〜255 バイト）必要で、入れ子の `RECOVER` や同期文字列のない `RECOVER(Term)` は生成時にエラーになります。回収したエラー数は `NwccErrorCount` に入り、`NwccMain()` は 1 を返します。
 
 #### `Operators` と `NoActionCommit`
 
@@ -1451,10 +1451,10 @@ ok   nwcclex common keyword/op/RunSource/variable helpers
 ok   reusable NwccExpr grammar builds and evaluates expressions
 ok   NwccRunSource handles REPL continuation lines
 -----
-63 passed, 0 failed
+71 passed, 0 failed
 ```
 
-`make test` は自己ホストの固定点一致（`nwcc.c` / `nwcclex.c` が再生成結果とバイト一致）、4 つの example（tiny-basic / tiny-forth / tiny-pascal / tiny-scheme）、バックトラック・先読み・型付き規則・字句ディレクティブ・Include・scaffold、共通言語部品（`NwccExpr` 式文法・キーワード/演算子照合・`NwccRunSource`）、nwcc2 の追加機能（`--check` リンタ、診断・位置情報、トレース/カバレッジ、`Operators`、`NoActionCommit`、`RECOVER`、`fmt`、`test`、calc テンプレート）などの回帰テスト（全 63 項目）を含みます。
+`make test` は自己ホストの固定点一致（`nwcc.c` / `nwcclex.c` が再生成結果とバイト一致）、4 つの example（tiny-basic / tiny-forth / tiny-pascal / tiny-scheme）、バックトラック・先読み・型付き規則・字句ディレクティブ・Include・scaffold、共通言語部品（`NwccExpr` 式文法・キーワード/演算子照合・`NwccRunSource`）、nwcc2 の追加機能（`--check` リンタ、診断・位置情報、トレース/カバレッジ、`Operators`、`NoActionCommit`、`RECOVER`、`fmt`、`test`、calc テンプレート）などの回帰テスト（全 71 項目）を含みます。
 
 個別の example をテストする場合:
 

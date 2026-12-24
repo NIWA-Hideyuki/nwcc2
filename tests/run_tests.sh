@@ -1228,6 +1228,15 @@ else
     fail "nwcc2 new --template calc scaffolds a runnable interpreter" "$(detail "$D/new.log")"
 fi
 
+LONGEXPR=$(awk 'BEGIN{printf "print 1"; for(i=0;i<60000;i++)printf "+1"; print ";"}')
+if [ -x "$TMP/newcalc/calcapp/calcapp" ] \
+        && printf '%s\n' "$LONGEXPR" | (cd "$TMP/newcalc/calcapp" && timeout 10 ./calcapp -) >"$TMP/long.out" 2>"$TMP/long.err" \
+        && grep -q 'cannot evaluate expression' "$TMP/long.err"; then
+    pass "NwccExpr evaluator rejects overly deep expression trees without crashing"
+else
+    fail "NwccExpr evaluator rejects overly deep expression trees without crashing" "$(detail "$TMP/long.out") $(detail "$TMP/long.err")"
+fi
+
 D="$TMP/fmt"
 mkdir -p "$D"
 cat >"$D/g.n" <<'EOF'
@@ -1303,6 +1312,114 @@ if (cd "$D" && timeout 60 "$NWCC" test g.n) >"$D/run.log" 2>&1 \
     fi
 else
     fail "nwcc2 test runs golden cases and detects mismatches" "$(detail "$D/run.log")"
+fi
+
+
+# ------------------------------------------------------------
+# セキュリティ・堅牢性の回帰テスト (nwcc2)
+# ------------------------------------------------------------
+D="$TMP/fmtcol"
+mkdir -p "$D"
+cat >"$D/g.n" <<'EOF'
+Suffix in, out;
+Syntax Main;
+Main = "a" </ pr = pr; /> Eof ;
+EOF
+if timeout 5 "$NWCC" fmt --col -1 "$D/g.n" >"$D/c1.out" 2>"$D/c1.err" \
+        && timeout 5 "$NWCC" fmt --col 999999999999 "$D/g.n" >"$D/c2.out" 2>"$D/c2.err" \
+        && ! timeout 5 "$NWCC" fmt --col abc "$D/g.n" >"$D/c3.out" 2>"$D/c3.err"; then
+    pass "nwcc2 fmt clamps or rejects --col values safely"
+else
+    fail "nwcc2 fmt clamps or rejects --col values safely" "$(detail "$D/c1.err") $(detail "$D/c3.err")"
+fi
+
+D="$TMP/fmtsymlink"
+mkdir -p "$D"
+cat >"$D/g.n" <<'EOF'
+Suffix in, out;
+Syntax Main;
+Main = "a" </ pr = pr; /> Eof ;
+EOF
+printf 'PRECIOUS\n' >"$D/victim.txt"
+ln -s "$D/victim.txt" "$D/g.n.fmt.tmp"
+if (cd "$D" && timeout 10 "$NWCC" fmt -i g.n) >"$D/fmt.log" 2>&1 \
+        && [ "$(cat "$D/victim.txt")" = "PRECIOUS" ] \
+        && [ ! -L "$D/g.n" ] && [ -f "$D/g.n" ]; then
+    pass "nwcc2 fmt -i replaces the grammar atomically without following a temp symlink"
+else
+    fail "nwcc2 fmt -i replaces the grammar atomically without following a temp symlink" "$(detail "$D/fmt.log")"
+fi
+
+D="$TMP/testclean"
+mkdir -p "$D/cases" "$D/tmp"
+printf 'x\n' >"$D/cases/a.in"
+printf 'Suffix in, out;\nSyntax Main;\nMain = \n' >"$D/bad.n"
+if ! (cd "$D" && TMPDIR="$D/tmp" timeout 20 "$NWCC" test bad.n cases) >"$D/test.log" 2>&1 \
+        && [ -z "$(ls -A "$D/tmp" 2>/dev/null | head -n 1)" ]; then
+    pass "nwcc2 test removes its temporary directory on generation failure"
+else
+    fail "nwcc2 test removes its temporary directory on generation failure" "leftover: $(ls -A "$D/tmp" 2>/dev/null | tr '\n' ' ')"
+fi
+
+D="$TMP/recbad"
+mkdir -p "$D"
+printf 'Suffix in, out;\nSyntax Main;\nMain = { stmt } Eof ;\nstmt = RECOVER(good) ;\ngood = "ok" ";" ;\n' >"$D/nosync.n"
+LONGSYNC=$(awk 'BEGIN{for(i=0;i<300;i++)printf "S"}')
+printf 'Suffix in, out;\nSyntax Main;\nMain = { stmt } Eof ;\nstmt = RECOVER(good, "%s") ;\ngood = "ok" ";" ;\n' "$LONGSYNC" >"$D/long.n"
+printf 'Suffix in, out;\nSyntax Main;\nMain = { stmt } Eof ;\nstmt = RECOVER(good, "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z", "aa", "ab", "ac", "ad", "ae", "af", "ag") ;\ngood = "ok" ";" ;\n' >"$D/many.n"
+printf 'Suffix in, out;\nSyntax Main;\nMain = { RECOVER(RECOVER(good, ";"), "x") } Eof ;\ngood = "ok" ";" ;\n' >"$D/nest.n"
+if ! timeout 10 "$NWCC" -o "$D/nosync.c" "$D/nosync.n" >"$D/nosync.log" 2>&1 && [ ! -f "$D/nosync.c" ] \
+        && grep -q 'RECOVER requires at least one sync string' "$D/nosync.log" \
+        && ! timeout 10 "$NWCC" -o "$D/long.c" "$D/long.n" >"$D/long.log" 2>&1 \
+        && grep -q 'sync string must be 1..255' "$D/long.log" \
+        && ! timeout 10 "$NWCC" -o "$D/many.c" "$D/many.n" >"$D/many.log" 2>&1 \
+        && grep -q 'too many RECOVER sync strings' "$D/many.log" \
+        && ! timeout 10 "$NWCC" -o "$D/nest.c" "$D/nest.n" >"$D/nest.log" 2>&1 \
+        && grep -q 'nested RECOVER is not supported' "$D/nest.log"; then
+    pass "RECOVER rejects missing/too-long/too-many sync strings and nesting at generation"
+else
+    fail "RECOVER rejects missing/too-long/too-many sync strings and nesting at generation" "$(detail "$D/nosync.log") $(detail "$D/long.log") $(detail "$D/nest.log")"
+fi
+
+D="$TMP/deeprule"
+mkdir -p "$D"
+cat >"$D/g.n" <<'EOF'
+Suffix in, out;
+Syntax Main;
+Main = deep "x" </ fprintf(stderr, "ruletop=[%s]\n", NwccRuleName()); /> Eof ;
+deep = "(" [ deep ] ")" ;
+EOF
+P=$(awk 'BEGIN{for(i=0;i<600;i++)printf "("; for(i=0;i<600;i++)printf ")"}')
+printf '%sx' "$P" >"$D/in.in"
+if gen_in "$D" g.n >"$D/nw.log" 2>&1 && compile_parser "$D"; then
+    if (cd "$D" && timeout 10 ./parser in.in) >/dev/null 2>"$D/err.txt" \
+            && grep -q 'ruletop=\[Main\]' "$D/err.txt"; then
+        pass "rule context survives nesting deeper than the 512-frame rule stack"
+    else
+        fail "rule context survives nesting deeper than the 512-frame rule stack" "$(detail "$D/err.txt")"
+    fi
+else
+    fail "compile deep-rule parser" "$(detail "$D/nw.log") $(detail "$D/cc.log")"
+fi
+
+D="$TMP/pathdir"
+mkdir -p "$D"
+cp "$NWCC" "$D/nwcc2"
+cp "$ROOT/nwcclex.c" "$D/nwcclex.c"
+PATHDIR_OUT=$(cd /tmp && env PATH="$D:$PATH" timeout 10 nwcc2 --runtime-dir 2>&1)
+if [ "$PATHDIR_OUT" = "$D" ]; then
+    pass "--runtime-dir resolves the executable found via PATH"
+else
+    fail "--runtime-dir resolves the executable found via PATH" "$PATHDIR_OUT"
+fi
+
+D="$TMP/bigchain"
+mkdir -p "$D"
+awk 'BEGIN{print "Suffix in;"; print "Syntax R0;"; for(i=0;i<49999;i++) printf "R%d = R%d \"a\" ;\n", i, i+1; print "R49999 = \"a\" ;"}' >"$D/g.n"
+if timeout 40 "$NWCC" -o "$D/g.c" "$D/g.n" >"$D/nw.log" 2>&1 && [ -s "$D/g.c" ]; then
+    pass "linter handles a 50000-rule left-recursion chain without stack overflow"
+else
+    fail "linter handles a 50000-rule left-recursion chain without stack overflow" "$(detail "$D/nw.log")"
 fi
 
 printf -- '-----\n%d passed, %d failed\n' "$PASS" "$FAIL"

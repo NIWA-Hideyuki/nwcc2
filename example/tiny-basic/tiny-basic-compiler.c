@@ -687,8 +687,8 @@ extern int Program();
 NwccResetLexerConfig();
 NwccResetErrors();
 ErrorFlg=Program();
-if(ErrorFlg) ErrorStopMsg(NwccGetErrorMsg());
-return 0;
+if(ErrorFlg) ErrorStopBest(NwccGetErrorMsg());
+return NwccErrorCount > 0 ? 1 : 0;
 }
 
 int Program()
@@ -733,6 +733,7 @@ _nwcc_seq_end_2: ;
 }
 if (ErrorFlg) {
  if (NwccCommitCount == _nwcc_loop_commit) {
+  NwccTraceBacktrackStep("loop", _nwcc_loop_pos);
   FilePointResume(_nwcc_loop_pos);
   ErrorFlg = 0; MESG = NULL;
  } else {
@@ -774,12 +775,17 @@ NwccTraceLeave("Program");
 return ErrorFlg;
 }
 
+static void NwccCoverRegisterAll(void)
+{
+    NwccCoverRegister("Program");
+}
+
 #if defined(__GNUC__)
 extern int NwccScaffoldCommand(int argc, char** argv) __attribute__((weak));
 #endif
 static void NwccUsage(const char* argv0)
 {
-    fprintf(stderr, " %s <source> [-o <output>] [--trace] \n", argv0);
+    fprintf(stderr, " %s <source> [-o <output>] [--trace] [--trace-tokens] [--trace-backtrack] [--coverage] [--check] \n", argv0);
 }
 
 int main(int argc, char** argv)
@@ -791,15 +797,16 @@ int main(int argc, char** argv)
     size_t base_len, out_len;
     int first;
     int i;
+    int rc;
 
     NwccArgc = argc;
     NwccArgv = argv;
 
-    if (argc >= 2 && strcmp(argv[1], "new") == 0) {
+    if (argc >= 2 && (strcmp(argv[1], "new") == 0 || strcmp(argv[1], "--runtime-dir") == 0 || strcmp(argv[1], "--cflags") == 0 || strcmp(argv[1], "fmt") == 0 || strcmp(argv[1], "test") == 0)) {
 #if defined(__GNUC__)
         if (NwccScaffoldCommand != NULL) return NwccScaffoldCommand(argc, argv);
 #endif
-        fprintf(stderr, "new command is not supported by this parser \n");
+        fprintf(stderr, "%s is not supported by this parser \n", argv[1]);
         return 1;
     }
 
@@ -814,6 +821,14 @@ int main(int argc, char** argv)
             outpath = argv[++i];
         } else if (strcmp(argv[i], "--trace") == 0) {
             NwccTrace = 1;
+        } else if (strcmp(argv[i], "--trace-tokens") == 0) {
+            NwccTraceTokens = 1;
+        } else if (strcmp(argv[i], "--trace-backtrack") == 0) {
+            NwccTraceBacktrack = 1;
+        } else if (strcmp(argv[i], "--coverage") == 0) {
+            NwccCoverage = 1;
+        } else if (strcmp(argv[i], "--check") == 0) {
+            NwccCheckOnly = 1;
         } else if (strcmp(argv[i], "-") == 0) {
             if (inpath != NULL) { NwccUsage(argv[0]); exit(1); }
             inpath = "-";
@@ -874,7 +889,13 @@ int main(int argc, char** argv)
         strncpy(NwccInputFileName, inpath, MAXPATHLEN);
     }
     NwccInputFileName[MAXPATHLEN] = '\0';
-    if (outpath != NULL) {
+    if (NwccCheckOnly) {
+        OutputFileName[0] = '\0';
+        if ((pr = tmpfile()) == NULL) {
+            fprintf(stderr, "cannot create temporary file \n");
+            exit(1);
+        }
+    } else if (outpath != NULL) {
         if (strcmp(outpath, "-") == 0) {
             pr = stdout;
         } else {
@@ -918,8 +939,10 @@ int main(int argc, char** argv)
         }
     }
 
-    NwccMain();
+    NwccCoverRegisterAll();
+    rc = NwccMain();
+    if (NwccCoverage) NwccCoverDump();
     if (pr != NULL && pr != stdout) fclose(pr);
     if (RdFp != NULL && RdFp != stdin) fclose(RdFp);
-    return 0;
+    return rc;
 }

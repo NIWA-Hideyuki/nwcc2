@@ -326,7 +326,7 @@ S = "a" </! fprintf(stderr, "FAILED A\n"); /> ;
 
 - 非終端: `NwccExpr` (`NwccExprOr` → `NwccExprAnd` → `NwccExprCmp` → `NwccExprAdd` → `NwccExprMul` → `NwccExprUnary` → `NwccExprPrimary`)。演算子の規則 `NwccExprOrOp`, `NwccExprAndOp`, `NwccExprCmpOp`, `NwccExprAddOp`, `NwccExprMulOp`, `NwccExprUnaryOp` も単独で再利用できます。
 - 演算子の優先順位: `||`/`or` < `&&`/`and` < `<= >= != == <> < > =` < `+ -` < `* / % div mod`。単項は `+ - ! not`。数値は `FNUM`/`NUM`、真偽値は `true`/`false`、識別子は変数、括弧で優先順位を変更できます。
-- 式の解析後、`NwccExprRoot()` が式木 (`NwccExprNode*`) を返します。`NwccExprEvalRoot(&err)` / `NwccExprValue(node, &err)` は数値評価を行い、未定義変数・ゼロ除算・未知の演算子で `err` を 1 にします。変数表は `NwccExprVarSet` / `NwccExprVarGet` / `NwccExprVarsClear` で操作し、`NwccExprReset()` はビルダの状態を初期化します。
+- 式の解析後、`NwccExprRoot()` が式木 (`NwccExprNode*`) を返します。`NwccExprEvalRoot(&err)` / `NwccExprValue(node, &err)` は数値評価を行い、未定義変数・ゼロ除算・未知の演算子・深さ 4096 を超える木で `err` を 1 にします。変数表は `NwccExprVarSet` / `NwccExprVarGet` / `NwccExprVarsClear` で操作し、`NwccExprReset()` は前回の式木を解放してビルダの状態を初期化します。
 - ビルダ補助 (生成規則から使用): `NwccExprLeftSet`, `NwccExprLeftRestore`, `NwccExprSetOp`, `NwccExprCombine`, `NwccExprAtomNum`, `NwccExprAtomValue`, `NwccExprAtomVar`, `NwccExprUnaryPush`, `NwccExprUnaryWrap`, `NwccExprUnaryRoom`。
 - 式木のノード種別: `NWCC_EXPR_NUM`, `NWCC_EXPR_VAR`, `NWCC_EXPR_UNARY`, `NWCC_EXPR_BINARY`。`%`/`mod` は整数剰余、`&&`/`||` は両辺を評価します（短絡評価なし）。
 
@@ -383,7 +383,7 @@ S = "a" </! fprintf(stderr, "FAILED A\n"); /> ;
 - 最遠失敗位置 (`NwccBestPos`) のメッセージ・期待トークン集合・規則スタックを保持し、`NwccGetErrorMsg()` は `... is missing (expected one of: "a", "b") [rule: Factor <- Expr <- Main]` のような結合メッセージを返します。単一候補のときは従来形式のままです。
 - `ErrorStop` / `ErrorStopMsg` は現在位置の `# 行番号:列番号 : error... メッセージ` と該当行・キャレットを標準エラー出力に出し、出力ファイルを閉じて削除し `exit(1)` します。生成された `NwccMain()` は最遠失敗位置を使う `ErrorStopBest(NwccGetErrorMsg())` を呼びます。
 - `NwccMain()` は `NwccErrorCount`（`RECOVER` が回収したエラー数）が 1 以上なら 1、そうでなければ 0 を返します。生成パーサの `main` はその戻り値をプロセスの終了コードとして返します。
-- `RECOVER(Term, "同期1", "同期2", ...)` は `Term` が失敗したとき、`NwccRecoverReport()` でエラーを表示して（終了せず）`NwccRecoverSkipTo(...)` で同期文字列まで（文字列リテラル内の区切りは無視して）読み飛ばし、`ErrorFlg` を 0 に戻して解析を続けます。入力末尾 (EOF) では回収せず失敗をそのまま返すので、ループの終了条件として使えます。
+- `RECOVER(Term, "同期1", "同期2", ...)` は `Term` が失敗したとき、`NwccRecoverReport()` でエラーを表示して（終了せず）`NwccRecoverSkipTo(...)` で同期文字列まで（文字列リテラル内の区切りは無視して）読み飛ばし、`ErrorFlg` を 0 に戻して解析を続けます。入力末尾 (EOF) では回収せず失敗をそのまま返すので、ループの終了条件として使えます。同期文字列は 1 つ以上必要で（最大 32 個、各 1〜255 バイト）、入れ子の `RECOVER` や同期文字列のない `RECOVER(Term)` は生成時にエラーになります。
 
 ## 8. 生成コードの構造
 
@@ -499,7 +499,7 @@ nwcc2 --cflags
 - `--trace-backtrack`: `backtrack alt @1:1` のようにバックトラック試行を出力します。
 - `--coverage`: 解析後に規則ごとの実行回数と `uncovered: ...` を出力します。
 - `--check` は生成パーサのドライバでも受け付けますが、`RECOVER` によるエラー回収を伴う文法では出力ファイルを生成しません。
-- `fmt`: 単一行アクションの `</` 開始列を `--col`（既定 40）へタブと空白で揃えます。アクション本体・複数行アクション・文字列/コメント内の `</` は変更しません。`-i` で元ファイルを置換、指定なしなら標準出力へ出します。
+- `fmt`: 単一行アクションの `</` 開始列を `--col`（既定 40、16〜1000 に丸める）へタブと空白で揃えます。数値でない `--col` はエラーにします。アクション本体・複数行アクション・文字列/コメント内の `</` は変更しません。`-i` は同じディレクトリに `mkstemp` で一時ファイルを作り、パーミッションを保って `rename` します（元ファイルがシンボリックリンクでもリンク先を書き換えず、置換します）。指定なしなら標準出力へ出します。
 - `test`: 文法からパーサを生成・コンパイルし、ケースディレクトリ（既定は文法ファイルの隣の `tests/`）の `<base>.<input-suffix>` を `parser -` で実行します。
   - `<base>.expected` があれば終了コード 0 かつ標準出力が一致することを検査します。
   - `<base>.err` があれば標準エラーにその内容（前後の空白を除いた部分文字列）が含まれることを検査します（終了コードは問いません）。
@@ -536,7 +536,7 @@ stmt   = RECOVER(good, ";") ;
 good   = "ok" ";" ;
 ```
 
-- `RECOVER(Term, "同期1", ...)` は Factor の 1 つです。`Term` が成功すればそのまま成功します。
+- `RECOVER(Term, "同期1", ...)` は Factor の 1 つです。`Term` が成功すればそのまま成功します。同期文字列を 1 つ以上（最大 32 個、各 1〜255 バイト）指定する必要があり、入れ子の `RECOVER` は生成時のエラーです。
 - `Term` が失敗し、かつ現在位置が EOF でなければ、`NwccRecoverReport()` が最遠失敗位置の診断（`# 行:列 : error...` + 該当行 + キャレット）を標準エラーへ出力し、`NwccRecoverSkipTo("同期1", ...)` が同期文字列のどれかを消費するまで読み飛ばします（`"..."` / `'...'` 文字列リテラル内は対象外）。`NwccErrorCount` が増え、`ErrorFlg` は 0 に戻ります。
 - EOF では回収せず `ErrorFlg` を残すので、`{ RECOVER(stmt, ";") }` のループは入力末尾で正常に終了します。
 - `NwccMain()` は `NwccErrorCount > 0` のとき 1 を返し、生成パーサの `main` はそのまま終了コードにします。カスタムランタイムでは `Program()` 後に `NwccErrorCount` を確認してください。

@@ -75,6 +75,7 @@ static size_t NwccLineCap = 0;
 
 static void NwccSnapshotRules(char* out, size_t cap);
 static int NwccRuleStackLen;
+static int NwccRuleStackOver = 0;
 static const char* NwccRuleStack[512];
 static long NwccRulePosStack[512];
 static int NwccRuleHasTok[512];
@@ -206,6 +207,7 @@ void NwccSourceSwapped(void)
 {
 	NwccPushbackLen = 0;
 	NwccPosInvalidate();
+	NwccRuleStackOver = 0;
 	NwccRuleStackLen = 0;
 }
 
@@ -226,6 +228,7 @@ void NwccResetErrors(void)
 	ErrorFlg = 0;
 	MESG = NULL;
 	NwccPushbackLen = 0;
+	NwccRuleStackOver = 0;
 	NwccRuleStackLen = 0;
 	NwccPosInvalidate();
 }
@@ -491,6 +494,8 @@ void NwccTraceEnter(const char* name)
 		NwccRulePosStack[NwccRuleStackLen] = FilePointSave();
 		NwccRuleHasTok[NwccRuleStackLen] = 0;
 		NwccRuleStackLen++;
+	} else {
+		NwccRuleStackOver++;
 	}
 	if (NwccCoverage) NwccCoverCount(name);
 	if (NwccTrace) fprintf(stderr, "> %s\n", name);
@@ -498,7 +503,8 @@ void NwccTraceEnter(const char* name)
 
 void NwccTraceLeave(const char* name)
 {
-	if (NwccRuleStackLen > 0) NwccRuleStackLen--;
+	if (NwccRuleStackOver > 0) NwccRuleStackOver--;
+	else if (NwccRuleStackLen > 0) NwccRuleStackLen--;
 	if (NwccTrace) fprintf(stderr, "< %s\n", name);
 }
 
@@ -1017,8 +1023,46 @@ static char* NwccExprDup(const char* s)
 	return p;
 }
 
+static void NwccExprFreeTree(NwccExprNode* root)
+{
+	NwccExprNode** stack;
+	size_t cap = 64, n = 0;
+
+	if (root == NULL) return;
+	stack = (NwccExprNode**)malloc(cap * sizeof(NwccExprNode*));
+	if (stack == NULL) return;
+	stack[n++] = root;
+	while (n > 0) {
+		NwccExprNode* p = stack[--n];
+		if (p->left != NULL) {
+			if (n == cap) {
+				size_t ncap = cap * 2;
+				NwccExprNode** ns = (NwccExprNode**)realloc(stack, ncap * sizeof(NwccExprNode*));
+				if (ns == NULL) { free(stack); return; }
+				stack = ns;
+				cap = ncap;
+			}
+			stack[n++] = p->left;
+		}
+		if (p->right != NULL) {
+			if (n == cap) {
+				size_t ncap = cap * 2;
+				NwccExprNode** ns = (NwccExprNode**)realloc(stack, ncap * sizeof(NwccExprNode*));
+				if (ns == NULL) { free(stack); return; }
+				stack = ns;
+				cap = ncap;
+			}
+			stack[n++] = p->right;
+		}
+		free(p->name);
+		free(p);
+	}
+	free(stack);
+}
+
 void NwccExprReset(void)
 {
+	NwccExprFreeTree(NwccExprCur);
 	NwccExprCur = NULL;
 	NwccExprLeft = NULL;
 	NwccExprLeftDepth = 0;
@@ -1181,11 +1225,17 @@ int NwccExprVarGet(const char* name, double* out)
 	return 0;
 }
 
-static double NwccExprEvalNode(const NwccExprNode* n, int* err)
+#define NWCC_EXPR_MAX_EVAL_DEPTH 4096
+
+static double NwccExprEvalNode(const NwccExprNode* n, int* err, int depth)
 {
 	double a, b;
 	const char* op;
 
+	if (depth > NWCC_EXPR_MAX_EVAL_DEPTH) {
+		if (err != NULL) *err = 1;
+		return 0.0;
+	}
 	if (n == NULL) {
 		if (err != NULL) *err = 1;
 		return 0.0;
@@ -1197,7 +1247,7 @@ static double NwccExprEvalNode(const NwccExprNode* n, int* err)
 		return 0.0;
 	}
 	if (n->kind == NWCC_EXPR_UNARY) {
-		a = NwccExprEvalNode(n->left, err);
+		a = NwccExprEvalNode(n->left, err, depth + 1);
 		op = n->name != NULL ? n->name : "";
 		if (strcmp(op, "-") == 0) return -a;
 		if (strcmp(op, "+") == 0) return a;
@@ -1207,8 +1257,8 @@ static double NwccExprEvalNode(const NwccExprNode* n, int* err)
 		return 0.0;
 	}
 	if (n->kind == NWCC_EXPR_BINARY) {
-		a = NwccExprEvalNode(n->left, err);
-		b = NwccExprEvalNode(n->right, err);
+		a = NwccExprEvalNode(n->left, err, depth + 1);
+		b = NwccExprEvalNode(n->right, err, depth + 1);
 		op = n->name != NULL ? n->name : "";
 		if (strcmp(op, "+") == 0) return a + b;
 		if (strcmp(op, "-") == 0) return a - b;
@@ -1251,13 +1301,13 @@ static double NwccExprEvalNode(const NwccExprNode* n, int* err)
 double NwccExprValue(const NwccExprNode* n, int* err)
 {
 	if (err != NULL) *err = 0;
-	return NwccExprEvalNode(n, err);
+	return NwccExprEvalNode(n, err, 0);
 }
 
 double NwccExprEvalRoot(int* err)
 {
 	if (err != NULL) *err = 0;
-	return NwccExprEvalNode(NwccExprCur, err);
+	return NwccExprEvalNode(NwccExprCur, err, 0);
 }
 
 long FilePointSave()
@@ -1667,6 +1717,7 @@ void NwccRecoverSkipTo(const char* first, ...)
 		if ((int)patlen[i] > maxlen) maxlen = (int)patlen[i];
 	}
 	if (maxlen >= (int)sizeof(window)) maxlen = (int)sizeof(window) - 1;
+	if (maxlen <= 0) return;
 
 	while ((c = NwccGetC()) != EOF) {
 		if (in_str) {
@@ -1688,7 +1739,7 @@ void NwccRecoverSkipTo(const char* first, ...)
 		}
 		if (wlen < (int)sizeof(window)) window[wlen++] = (char)c;
 		for (i = 0; i < np; i++) {
-			if ((int)patlen[i] <= wlen &&
+			if (patlen[i] <= (size_t)wlen &&
 			    memcmp(window + wlen - patlen[i], pats[i], patlen[i]) == 0) {
 				return;
 			}

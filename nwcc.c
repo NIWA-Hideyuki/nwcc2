@@ -289,37 +289,55 @@ static void NwccLintTerminal(void)
 	}
 }
 
+struct NwccLintIterFrame { int idx; size_t next; };
+
 static int NwccLintDfs(int idx, std::map<std::string,int>& color, std::vector<int>& path, std::string& err)
 {
-	const std::string& name = NwccLintRules[idx].name;
-	color[name] = 1;
+	std::vector<NwccLintIterFrame> stack;
+	NwccLintIterFrame f0;
+
+	f0.idx = idx;
+	f0.next = 0;
+	color[NwccLintRules[idx].name] = 1;
 	path.push_back(idx);
-	for (size_t i = 0; i < NwccLintRules[idx].first.size(); i++) {
-		const std::string& ref = NwccLintRules[idx].first[i];
-		std::map<std::string,int>::iterator it = NwccLintIndex.find(ref);
-		if (it == NwccLintIndex.end()) continue;
-		int col = color[ref];
-		if (col == 1) {
-			size_t start = 0;
-			char lbuf[32];
-			snprintf(lbuf, sizeof(lbuf), "%d", NwccLintRules[it->second].line);
-			err = "indirect left recursion at line ";
-			err += lbuf;
-			err += ": ";
-			while (start < path.size() && NwccLintRules[path[start]].name != ref) start++;
-			for (size_t k = start; k < path.size(); k++) {
-				err += NwccLintRules[path[k]].name;
-				err += " -> ";
+	stack.push_back(f0);
+	while (!stack.empty()) {
+		NwccLintIterFrame& top = stack.back();
+		int cur = top.idx;
+		if (top.next < NwccLintRules[cur].first.size()) {
+			const std::string ref = NwccLintRules[cur].first[top.next++];
+			std::map<std::string,int>::iterator it = NwccLintIndex.find(ref);
+			if (it == NwccLintIndex.end()) continue;
+			int col = color[ref];
+			if (col == 1) {
+				size_t start = 0;
+				char lbuf[32];
+				snprintf(lbuf, sizeof(lbuf), "%d", NwccLintRules[it->second].line);
+				err = "indirect left recursion at line ";
+				err += lbuf;
+				err += ": ";
+				while (start < path.size() && NwccLintRules[path[start]].name != ref) start++;
+				for (size_t k = start; k < path.size(); k++) {
+					err += NwccLintRules[path[k]].name;
+					err += " -> ";
+				}
+				err += ref;
+				return 1;
 			}
-			err += ref;
-			return 1;
-		}
-		if (col == 0) {
-			if (NwccLintDfs(it->second, color, path, err)) return 1;
+			if (col == 0) {
+				NwccLintIterFrame nf;
+				color[ref] = 1;
+				path.push_back(it->second);
+				nf.idx = it->second;
+				nf.next = 0;
+				stack.push_back(nf);
+			}
+		} else {
+			color[NwccLintRules[cur].name] = 2;
+			path.pop_back();
+			stack.pop_back();
 		}
 	}
-	path.pop_back();
-	color[name] = 2;
 	return 0;
 }
 
@@ -834,8 +852,19 @@ static int NwccFmtCommand(int argc, char** argv)
 				fprintf(stderr, "usage: %s fmt [-i] [--col N] <grammar.n>\n", argv[0]);
 				return 1;
 			}
-			col = (size_t)atoi(argv[++i]);
-			if (col < 16) col = 16;
+			{
+				char* colend = NULL;
+				long colv;
+				errno = 0;
+				colv = strtol(argv[++i], &colend, 10);
+				if (errno != 0 || colend == argv[i] || *colend != '\0') {
+					fprintf(stderr, "bad --col value: %s\n", argv[i]);
+					return 1;
+				}
+				if (colv < 16) colv = 16;
+				if (colv > 1000) colv = 1000;
+				col = (size_t)colv;
+			}
 		} else if (argv[i][0] == '-' && argv[i][1] != '\0') {
 			fprintf(stderr, "unknown option: %s\n", argv[i]);
 			return 1;
@@ -855,16 +884,42 @@ static int NwccFmtCommand(int argc, char** argv)
 		if (NwccFmtReadFile(path, src) != 0) return 1;
 		NwccFmtAlign(src, col, out);
 		if (inplace) {
-			std::string tmp = std::string(path) + ".fmt.tmp";
-			std::ofstream o(tmp.c_str(), std::ios::binary | std::ios::trunc);
-			if (!o) {
-				fprintf(stderr, "cannot write %s\n", tmp.c_str());
+			std::string tmpl = std::string(path) + ".fmt.XXXXXX";
+			std::vector<char> tbuf(tmpl.begin(), tmpl.end());
+			int fd;
+			FILE* fp;
+			struct stat st;
+			mode_t mode = 0644;
+		
+			tbuf.push_back('\0');
+			fd = mkstemp(&tbuf[0]);
+			if (fd < 0) {
+				fprintf(stderr, "cannot create temporary file for %s: %s\n", path, strerror(errno));
 				return 1;
 			}
-			o.write(out.data(), (std::streamsize)out.size());
-			o.close();
-			if (rename(tmp.c_str(), path) != 0) {
-				fprintf(stderr, "cannot replace %s\n", path);
+			if (stat(path, &st) == 0) mode = st.st_mode & 07777;
+			fchmod(fd, mode);
+			fp = fdopen(fd, "wb");
+			if (fp == NULL) {
+				fprintf(stderr, "cannot write %s: %s\n", tbuf.data(), strerror(errno));
+				close(fd);
+				unlink(&tbuf[0]);
+				return 1;
+			}
+			if (!out.empty() && fwrite(out.data(), 1, out.size(), fp) != out.size()) {
+				fprintf(stderr, "cannot write %s: %s\n", tbuf.data(), strerror(errno));
+				fclose(fp);
+				unlink(&tbuf[0]);
+				return 1;
+			}
+			if (fclose(fp) != 0) {
+				fprintf(stderr, "cannot write %s: %s\n", tbuf.data(), strerror(errno));
+				unlink(&tbuf[0]);
+				return 1;
+			}
+			if (rename(&tbuf[0], path) != 0) {
+				fprintf(stderr, "cannot replace %s: %s\n", path, strerror(errno));
+				unlink(&tbuf[0]);
 				return 1;
 			}
 		} else {
@@ -882,6 +937,8 @@ static std::vector< std::vector<std::string> > NwccRecoverSyncStack;
 static void NwccRecoverStart(void)
 {
 	std::vector<std::string> v;
+	if (NwccRecoverSavePr != NULL)
+		ErrorStop("nested RECOVER is not supported ");
 	NwccRecoverSyncStack.push_back(v);
 	NwccRecoverSavePr = pr;
 	NwccRecoverBuf = NULL;
@@ -892,8 +949,17 @@ static void NwccRecoverStart(void)
 
 static void NwccRecoverAddSync(const char* s)
 {
-	if (!NwccRecoverSyncStack.empty())
-		NwccRecoverSyncStack.back().push_back(s ? s : "");
+	size_t len;
+
+	if (s == NULL) s = "";
+	len = strlen(s);
+	if (len == 0 || len > 255)
+		ErrorStop("RECOVER sync string must be 1..255 bytes ");
+	if (!NwccRecoverSyncStack.empty()) {
+		if (NwccRecoverSyncStack.back().size() >= 32)
+			ErrorStop("too many RECOVER sync strings (max 32) ");
+		NwccRecoverSyncStack.back().push_back(s);
+	}
 }
 
 static void NwccRecoverEnd(void)
@@ -994,7 +1060,19 @@ static int NwccTestInputSuffix(const std::string& grammarPath, std::string& suff
 	return 0;
 }
 
-static int NwccTestCommand(int argc, char** argv, const char* basedir)
+static void NwccTestCleanup(const std::string& d)
+{
+	if (d.empty()) return;
+	unlink((d + "/parser.c").c_str());
+	unlink((d + "/parser").c_str());
+	unlink((d + "/out.txt").c_str());
+	unlink((d + "/err.txt").c_str());
+	unlink((d + "/cmd.log").c_str());
+	rmdir(d.c_str());
+}
+
+
+static int NwccTestCommand(int argc, char** argv, const char* basedir, const char* selfExe)
 {
 	const char* grammar = NULL;
 	const char* cases = NULL;
@@ -1073,7 +1151,7 @@ static int NwccTestCommand(int argc, char** argv, const char* basedir)
 	}
 
 	{
-		std::string self = std::string(basedir) + "/nwcc2";
+		std::string self = (selfExe != NULL && selfExe[0] != '\0') ? std::string(selfExe) : (std::string(basedir) + "/nwcc2");
 		std::string cmd = NwccShellQuote(self) + " -o " + NwccShellQuote(genC) + " " +
 		                  NwccShellQuote(grammar) + " > " + NwccShellQuote(cmdLog) + " 2>&1";
 		status = system(cmd.c_str());
@@ -1082,6 +1160,7 @@ static int NwccTestCommand(int argc, char** argv, const char* basedir)
 			NwccTestReadText(cmdLog, log);
 			fprintf(stderr, "generation failed:\n%s\n", log.c_str());
 			closedir(dp);
+			NwccTestCleanup(tmpDir);
 			return 1;
 		}
 	}
@@ -1100,6 +1179,7 @@ static int NwccTestCommand(int argc, char** argv, const char* basedir)
 			NwccTestReadText(cmdLog, log);
 			fprintf(stderr, "compile failed:\n%s\n", log.c_str());
 			closedir(dp);
+			NwccTestCleanup(tmpDir);
 			return 1;
 		}
 	}
@@ -1154,12 +1234,7 @@ static int NwccTestCommand(int argc, char** argv, const char* basedir)
 		}
 	}
 	printf("-----\n%d passed, %d failed\n", pass, fail);
-	unlink(genC.c_str());
-	unlink(bin.c_str());
-	unlink(outFile.c_str());
-	unlink(errFile.c_str());
-	unlink(cmdLog.c_str());
-	rmdir(tmpDir.c_str());
+	NwccTestCleanup(tmpDir);
 	return fail == 0 ? 0 : 1;
 }
 
@@ -1324,6 +1399,7 @@ static int NwccScaffoldCalc(const char* name, const char* basedir)
 	"    MESG = NULL;\n"
 	"    NwccResetErrors();\n"
 	"    Program();\n"
+	"    NwccExprReset();\n"
 	"    if (ErrorFlg)\n"
 	"        fprintf(stderr, \"@NAME@: syntax error: %s\\n\",\n"
 	"                NwccGetErrorMsg() ? NwccGetErrorMsg() : \"parse error\");\n"
@@ -1465,6 +1541,26 @@ int NwccScaffoldCommand(int argc, char** argv)
 	struct stat st;
 
 	rp = realpath(argv[0], exe);
+	if (rp == NULL && argv[0] != NULL && strchr(argv[0], '/') == NULL) {
+		const char* pth = getenv("PATH");
+		const char* p = pth;
+		while (p != NULL && *p != '\0') {
+			const char* e = strchr(p, ':');
+			size_t dl = e != NULL ? (size_t)(e - p) : strlen(p);
+			char cb[8192];
+			if (dl > 4000) dl = 4000;
+			if (dl == 0)
+				snprintf(cb, sizeof(cb), "%s", argv[0]);
+			else
+				snprintf(cb, sizeof(cb), "%.*s/%s", (int)dl, p, argv[0]);
+			if (access(cb, X_OK) == 0) {
+				rp = realpath(cb, exe);
+				if (rp != NULL) break;
+			}
+			if (e == NULL) break;
+			p = e + 1;
+		}
+	}
 	strncpy(basedir, rp ? exe : ".", sizeof(basedir) - 1);
 	basedir[sizeof(basedir) - 1] = '\0';
 	{
@@ -1499,7 +1595,7 @@ int NwccScaffoldCommand(int argc, char** argv)
 	if (argc >= 2 && strcmp(argv[1], "fmt") == 0)
 		return NwccFmtCommand(argc, argv);
 	if (argc >= 2 && strcmp(argv[1], "test") == 0)
-		return NwccTestCommand(argc, argv, basedir);
+		return NwccTestCommand(argc, argv, basedir, rp ? exe : argv[0]);
 	if (argc < 3) {
 		fprintf(stderr, "usage: %s new <name> [--template basic|calc]\n", argv[0]);
 		return 1;
@@ -1536,7 +1632,7 @@ int NwccScaffoldCommand(int argc, char** argv)
 		fprintf(stderr, "cannot create directory %s\n", name);
 		return 1;
 	}
-	if (stat(name, &st) != 0 || !S_ISDIR(st.st_mode)) {
+	if (lstat(name, &st) != 0 || !S_ISDIR(st.st_mode)) {
 		fprintf(stderr, "not a directory: %s\n", name);
 		return 1;
 	}
@@ -2564,6 +2660,7 @@ if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_12; }
 				   for (size_t _j = 0; _j < NwccOptimisticCalls.size(); _j++) {
 				      if (NwccRuleTypeMap.find(NwccOptimisticCalls[_j]) != NwccRuleTypeMap.end()) {
 				         if (NwccRealPr != NULL) { fclose(NwccRealPr); NwccRealPr = NULL; }
+				         if (NwccBuf != NULL) { free(NwccBuf); NwccBuf = NULL; }
 				         ErrorStop("typed rule must be defined before use: %s", NwccOptimisticCalls[_j].c_str());
 				      }
 				   }
@@ -2571,6 +2668,7 @@ if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_12; }
 				      std::string _lint_err = NwccLintFinish();
 				      if (!_lint_err.empty()) {
 				         if (NwccRealPr != NULL) { fclose(NwccRealPr); NwccRealPr = NULL; }
+				         if (NwccBuf != NULL) { free(NwccBuf); NwccBuf = NULL; }
 				         ErrorStop("%s", _lint_err.c_str());
 				      }
 				   }
@@ -2607,6 +2705,7 @@ if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_12; }
 				      fflush(NwccRealPr);
 				      pr = NwccRealPr;
 				   }
+				   if (NwccBuf != NULL) free(NwccBuf);
 				   NwccBuf = NULL;
 				   NwccBufLen = 0;
 				
@@ -3254,6 +3353,8 @@ if (ErrorFlg) {
 NwccNoteError(MESG);
 }
 if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_41; }
+NwccCommit();
+if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_41; }
 
 				   NwccLintLaEnter();
 				   NwccRecoverStart();
@@ -3265,6 +3366,28 @@ if (ErrorFlg) {
 NwccNoteError(MESG);
 }
 if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_41; }
+{
+long _nwcc_opt_pos = FilePointSave();
+unsigned long _nwcc_opt_commit = NwccCommitCount;
+ErrorFlg = 0; MESG = NULL;
+{
+long _nwcc_alt_pos = FilePointSave();
+unsigned long _nwcc_alt_commit = NwccCommitCount;
+ErrorFlg=0; MESG=NULL;
+ErrorFlg = COMP(",");
+MESG="\",\" is missing ";
+if (ErrorFlg) {
+NwccNoteError(MESG);
+}
+if(!ErrorFlg){
+extern int STRINGS();
+ErrorFlg = STRINGS();
+MESG="STRINGS is missing ";
+if (ErrorFlg) {
+NwccNoteError(MESG);
+}
+if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_42; }
+ NwccRecoverAddSync(TOKEN); 
 {
 int _nwcc_loop_hard_fail = 0;
 for (;;) {
@@ -3287,10 +3410,10 @@ MESG="STRINGS is missing ";
 if (ErrorFlg) {
 NwccNoteError(MESG);
 }
-if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_42; }
+if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_43; }
  NwccRecoverAddSync(TOKEN); 
 }
-_nwcc_seq_end_42: ;
+_nwcc_seq_end_43: ;
 }
 if (ErrorFlg) {
  if (NwccCommitCount == _nwcc_loop_commit) {
@@ -3307,6 +3430,16 @@ if (FilePointSave() == _nwcc_loop_pos)
 }
 if (!_nwcc_loop_hard_fail) { ErrorFlg = 0; MESG = NULL; }
 }
+if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_42; }
+}
+_nwcc_seq_end_42: ;
+}
+if (ErrorFlg && NwccCommitCount == _nwcc_opt_commit) {
+NwccTraceBacktrackStep("optional", _nwcc_opt_pos);
+FilePointResume(_nwcc_opt_pos);
+ErrorFlg = 0; MESG = NULL;
+}
+}
 if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_41; }
 ErrorFlg = COMP(")");
 MESG="\")\" is missing ";
@@ -3315,6 +3448,8 @@ NwccNoteError(MESG);
 }
 if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_41; }
 
+				   if (NwccRecoverSyncStack.empty() || NwccRecoverSyncStack.back().empty())
+				      ErrorStop("RECOVER requires at least one sync string ");
 				   NwccLintLaLeave();
 				   NwccLintTerminal();
 				   NwccRecoverEnd();
@@ -3338,7 +3473,7 @@ MESG="\":\" is missing ";
 if (ErrorFlg) {
 NwccNoteError(MESG);
 }
-if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_43; }
+if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_44; }
 
 				   NwccCaptureName = TOKEN;
 				   NwccCaptureUsed = 0;
@@ -3349,14 +3484,14 @@ MESG="Factor is missing ";
 if (ErrorFlg) {
 NwccNoteError(MESG);
 }
-if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_43; }
+if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_44; }
 
 				   if (!NwccCaptureUsed)
 				      ErrorStop("label capture requires a typed rule defined before use ");
 				   NwccCaptureName.clear();
 				
 }
-_nwcc_seq_end_43: ;
+_nwcc_seq_end_44: ;
 }
 if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
 NwccTraceBacktrackStep("alt", _nwcc_alt_pos);
@@ -3421,7 +3556,7 @@ NwccNoteError(MESG);
 }
 if(!ErrorFlg){
 }
-_nwcc_seq_end_45: ;
+_nwcc_seq_end_46: ;
 if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
 NwccTraceBacktrackStep("alt", _nwcc_alt_pos);
 FilePointResume(_nwcc_alt_pos);
@@ -3434,7 +3569,7 @@ NwccNoteError(MESG);
 }
 if(!ErrorFlg){
 }
-_nwcc_seq_end_46: ;
+_nwcc_seq_end_47: ;
 }
 }
 if (ErrorFlg) {
@@ -3452,12 +3587,12 @@ if (FilePointSave() == _nwcc_loop_pos)
 }
 if (!_nwcc_loop_hard_fail) { ErrorFlg = 0; MESG = NULL; }
 }
-if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_44; }
+if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_45; }
 
 				   fprintf(pr, "}\n");
 				
 }
-_nwcc_seq_end_44: ;
+_nwcc_seq_end_45: ;
 }
 if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
 NwccTraceBacktrackStep("alt", _nwcc_alt_pos);
@@ -3498,7 +3633,7 @@ NwccNoteError(MESG);
 }
 if(!ErrorFlg){
 }
-_nwcc_seq_end_48: ;
+_nwcc_seq_end_49: ;
 if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
 NwccTraceBacktrackStep("alt", _nwcc_alt_pos);
 FilePointResume(_nwcc_alt_pos);
@@ -3511,7 +3646,7 @@ NwccNoteError(MESG);
 }
 if(!ErrorFlg){
 }
-_nwcc_seq_end_49: ;
+_nwcc_seq_end_50: ;
 }
 }
 if (ErrorFlg) {
@@ -3529,10 +3664,10 @@ if (FilePointSave() == _nwcc_loop_pos)
 }
 if (!_nwcc_loop_hard_fail) { ErrorFlg = 0; MESG = NULL; }
 }
-if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_47; }
+if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_48; }
  fprintf(pr, "}\n"); 
 }
-_nwcc_seq_end_47: ;
+_nwcc_seq_end_48: ;
 }
 if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
 NwccTraceBacktrackStep("alt", _nwcc_alt_pos);
@@ -3546,7 +3681,7 @@ NwccNoteError(MESG);
 }
 if(!ErrorFlg){
 }
-_nwcc_seq_end_50: ;
+_nwcc_seq_end_51: ;
 }
 if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
 NwccTraceBacktrackStep("alt", _nwcc_alt_pos);
@@ -3568,19 +3703,19 @@ MESG="Term is missing ";
 if (ErrorFlg) {
 NwccNoteError(MESG);
 }
-if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_51; }
+if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_52; }
 ErrorFlg = COMP("]");
 MESG="\"]\" is missing ";
 if (ErrorFlg) {
 NwccNoteError(MESG);
 }
-if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_51; }
+if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_52; }
 
 				   fprintf(pr,"if (ErrorFlg && NwccCommitCount == _nwcc_opt_commit) {\nNwccTraceBacktrackStep(\"optional\", _nwcc_opt_pos);\nFilePointResume(_nwcc_opt_pos);\nErrorFlg = 0; MESG = NULL;\n}\n}\n");
 				   NwccLintOptLeave();
 				
 }
-_nwcc_seq_end_51: ;
+_nwcc_seq_end_52: ;
 }
 if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
 NwccTraceBacktrackStep("alt", _nwcc_alt_pos);
@@ -3594,7 +3729,7 @@ NwccNoteError(MESG);
 }
 if(!ErrorFlg){
 }
-_nwcc_seq_end_52: ;
+_nwcc_seq_end_53: ;
 }
 if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
 NwccTraceBacktrackStep("alt", _nwcc_alt_pos);
@@ -3617,14 +3752,14 @@ MESG="Factor is missing ";
 if (ErrorFlg) {
 NwccNoteError(MESG);
 }
-if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_53; }
+if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_54; }
 
 				   NwccLookaheadDepth--;
 				   NwccLintLaLeave();
 				   fprintf(pr,"int _nwcc_la_res = ErrorFlg;\nFilePointResume(_nwcc_la_pos);\nErrorFlg = _nwcc_la_res;\nif (!ErrorFlg) { MESG = _nwcc_la_msg; } else { NwccNoteError(MESG); }\n}\n");
 				
 }
-_nwcc_seq_end_53: ;
+_nwcc_seq_end_54: ;
 }
 if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
 NwccTraceBacktrackStep("alt", _nwcc_alt_pos);
@@ -3647,14 +3782,14 @@ MESG="Factor is missing ";
 if (ErrorFlg) {
 NwccNoteError(MESG);
 }
-if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_54; }
+if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_55; }
 
 				   NwccLookaheadDepth--;
 				   NwccLintLaLeave();
 				   fprintf(pr,"int _nwcc_nla_res = ErrorFlg;\nFilePointResume(_nwcc_nla_pos);\nif (_nwcc_nla_res == 0) { NwccTraceBacktrackStep(\"neg-lookahead\", _nwcc_nla_pos); ErrorFlg = -1; MESG = \"negative lookahead failed \"; NwccNoteError(MESG); } else { ErrorFlg = 0; MESG = _nwcc_nla_msg; }\n}\n");
 				
 }
-_nwcc_seq_end_54: ;
+_nwcc_seq_end_55: ;
 }
 if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
 NwccTraceBacktrackStep("alt", _nwcc_alt_pos);
@@ -3671,14 +3806,14 @@ MESG="\"{\" is missing ";
 if (ErrorFlg) {
 NwccNoteError(MESG);
 }
-if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_55; }
+if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_56; }
 
 				   fprintf(pr,"ErrorFlg = !(");
 				   NwccReadBraceExpr();
 				   fprintf(pr,");\nif (ErrorFlg) { MESG = \"semantic predicate failed \"; NwccNoteError(MESG); }\n");
 				
 }
-_nwcc_seq_end_55: ;
+_nwcc_seq_end_56: ;
 }
 if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
 NwccTraceBacktrackStep("alt", _nwcc_alt_pos);
@@ -3692,7 +3827,7 @@ NwccNoteError(MESG);
 if(!ErrorFlg){
  fprintf(pr,"NwccCommit();\n"); 
 }
-_nwcc_seq_end_56: ;
+_nwcc_seq_end_57: ;
 }
 }
 if (ErrorFlg) {
@@ -3730,13 +3865,13 @@ MESG="Term is missing ";
 if (ErrorFlg) {
 NwccNoteError(MESG);
 }
-if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_57; }
+if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_58; }
 ErrorFlg = COMP(")");
 MESG="\")\" is missing ";
 if (ErrorFlg) {
 NwccNoteError(MESG);
 }
-if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_57; }
+if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_58; }
 
 				   NwccLintBlockLeave();
 				   fprintf(pr,"if (ErrorFlg) {\n");
@@ -3759,7 +3894,7 @@ NwccNoteError(MESG);
 }
 if(!ErrorFlg){
 }
-_nwcc_seq_end_58: ;
+_nwcc_seq_end_59: ;
 if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
 NwccTraceBacktrackStep("alt", _nwcc_alt_pos);
 FilePointResume(_nwcc_alt_pos);
@@ -3772,7 +3907,7 @@ NwccNoteError(MESG);
 }
 if(!ErrorFlg){
 }
-_nwcc_seq_end_59: ;
+_nwcc_seq_end_60: ;
 }
 }
 if (ErrorFlg) {
@@ -3790,12 +3925,12 @@ if (FilePointSave() == _nwcc_loop_pos)
 }
 if (!_nwcc_loop_hard_fail) { ErrorFlg = 0; MESG = NULL; }
 }
-if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_57; }
+if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_58; }
 
 				   fprintf(pr,"}\n");
 				
 }
-_nwcc_seq_end_57: ;
+_nwcc_seq_end_58: ;
 }
 NwccDepthLeave();
 NwccTraceLeave("block");
@@ -3847,7 +3982,7 @@ MESG="\"(\" is missing ";
 if (ErrorFlg) {
 NwccNoteError(MESG);
 }
-if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_62; }
+if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_63; }
 {
 long _nwcc_alt_pos = FilePointSave();
 unsigned long _nwcc_alt_commit = NwccCommitCount;
@@ -3865,25 +4000,25 @@ if(!ErrorFlg){
 				   fprintf(pr,")) break;\n");
 				
 }
-_nwcc_seq_end_63: ;
+_nwcc_seq_end_64: ;
 }
 if (ErrorFlg) {
 }
-if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_62; }
+if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_63; }
 ErrorFlg = COMP(")");
 MESG="\")\" is missing ";
 if (ErrorFlg) {
 NwccNoteError(MESG);
 }
-if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_62; }
+if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_63; }
 }
-_nwcc_seq_end_62: ;
+_nwcc_seq_end_63: ;
 }
 if (ErrorFlg) {
 }
 if(!ErrorFlg){
 }
-_nwcc_seq_end_61: ;
+_nwcc_seq_end_62: ;
 }
 if (ErrorFlg) {
  if (NwccCommitCount == _nwcc_loop_commit) {
@@ -3900,26 +4035,26 @@ if (FilePointSave() == _nwcc_loop_pos)
 }
 if (!_nwcc_loop_hard_fail) { ErrorFlg = 0; MESG = NULL; }
 }
-if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_60; }
+if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_61; }
 extern int Term();
 ErrorFlg = Term();
 MESG="Term is missing ";
 if (ErrorFlg) {
 NwccNoteError(MESG);
 }
-if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_60; }
+if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_61; }
 ErrorFlg = COMP("}");
 MESG="\"}\" is missing ";
 if (ErrorFlg) {
 NwccNoteError(MESG);
 }
-if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_60; }
+if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_61; }
 
 				   fprintf(pr,"if (ErrorFlg) {\n if (NwccCommitCount == _nwcc_loop_commit) {\n  NwccTraceBacktrackStep(\"loop\", _nwcc_loop_pos);\n  FilePointResume(_nwcc_loop_pos);\n  ErrorFlg = 0; MESG = NULL;\n } else {\n  _nwcc_loop_hard_fail = 1;\n }\n break;\n}\nif (FilePointSave() == _nwcc_loop_pos)\n ErrorStop(\"endless loop occured\");\n}\nif (!_nwcc_loop_hard_fail) { ErrorFlg = 0; MESG = NULL; }\n}\n");
 				   NwccLintLoopLeave();
 				
 }
-_nwcc_seq_end_60: ;
+_nwcc_seq_end_61: ;
 }
 NwccDepthLeave();
 NwccTraceLeave("loop");
