@@ -1,6 +1,6 @@
-# Tiny Forth interpreter built with nwcc
+# Tiny Forth interpreter built with nwcc2
 
-NWCC = ../../nwcc
+NWCC = ../../nwcc2
 RUNTIME = nwcclex.c
 OBJS = tiny-forth.o nwcclex.o tf_runtime.o
 

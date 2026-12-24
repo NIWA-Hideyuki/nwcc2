@@ -1,5 +1,5 @@
-# Tiny BASIC interpreter built with nwcc
-NWCC = ../../nwcc
+# Tiny BASIC interpreter built with nwcc2
+NWCC = ../../nwcc2
 RUNTIME = nwcclex.c
 OBJS = tiny-basic.o nwcclex.o basic_runtime.o
 

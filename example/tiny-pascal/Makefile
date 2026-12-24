@@ -1,6 +1,6 @@
-# Tiny Pascal compiler built with nwcc
+# Tiny Pascal compiler built with nwcc2
 
-NWCC = ../../nwcc
+NWCC = ../../nwcc2
 RUNTIME = nwcclex.c
 
 tiny-pascal: tiny-pascal.o nwcclex.o

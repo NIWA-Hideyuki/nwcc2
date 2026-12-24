@@ -1,6 +1,6 @@
-# Tiny Scheme interpreter built with nwcc
+# Tiny Scheme interpreter built with nwcc2
 
-NWCC = ../../nwcc
+NWCC = ../../nwcc2
 RUNTIME = nwcclex.c
 OBJS = tiny-scheme.o nwcclex.o ts_runtime.o ts_parser.o
 

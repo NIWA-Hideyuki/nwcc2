@@ -3,7 +3,7 @@
 set -u
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-NWCC="$ROOT/nwcc"
+NWCC="$ROOT/nwcc2"
 CXX=${CXX:-g++}
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/nwcc-tests.XXXXXX") || exit 1
 trap 'rm -rf "$TMP"' EXIT INT TERM

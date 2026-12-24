@@ -7,7 +7,7 @@
 #   make clean    生成物を削除
 
 BASE    := ..
-NWCC    := $(BASE)/../../nwcc
+NWCC    := $(BASE)/../../nwcc2
 TBC     := $(BASE)/tiny-basic-compiler
 TBC_C   := $(BASE)/tiny-basic-compiler.c
 RUNTIME := $(BASE)/nwcclex.c
@@ -40,7 +40,7 @@ test: $(BINS)
 
 # コンパイラ本体: grammar から生成してリンク
 $(TBC_C): $(BASE)/tiny-basic-compiler.n
-	cd $(BASE) && ../../nwcc tiny-basic-compiler.n
+	cd $(BASE) && ../../nwcc2 tiny-basic-compiler.n
 
 $(TBC): $(TBC_C) $(RUNTIME) $(RUNTIME_H) $(NWCC_H)
 	$(CXX) -o $(TBC) $(TBC_C) $(RUNTIME)

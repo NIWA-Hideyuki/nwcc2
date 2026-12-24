@@ -1,34 +1,58 @@
-all	: nwcc.c nwcclex.c
-	g++ -o nwcc -g nwcc.c nwcclex.c
-	cp nwcc bin/.
+all	: nwcc2
 
-nwcc	: nwcc.o nwcclex.o
-	g++ -o nwcc -g  nwcc.o  nwcclex.o
-	cp nwcc bin/.
+nwcc2	: nwcc.o nwcclex.o
+	g++ -o nwcc2 -g  nwcc.o  nwcclex.o
+	cp nwcc2 bin/.
 
 nwcc.o	:	nwcc.c nwcc.h nwcclex.h
-	./nwcc nwcc.n
+	./nwcc2 nwcc.n
 	#indent nwcc.c
-	g++ -c -g   nwcc.c 
+	g++ -c -g   nwcc.c
 
 nwcclex.o	:	nwcclex.c nwcclex.h nwcc.h
 	g++ -c -g   nwcclex.c
 
 nwcc.c		:	nwcc.n
-	./nwcc nwcc.n
+	./nwcc2 nwcc.n
 	#indent nwcc.c
 
 nwcclex.c		:	nwcclex.n
-	./nwcc nwcclex.n
+	./nwcc2 nwcclex.n
 	#indent nwcclex.c
 
-.PHONY: test clean
+.PHONY: test clean bootstrap check-fixed-point
 
-test	: nwcc
+test	: nwcc2
 	$(MAKE) -C tests test
+
+# 2 パスのブートストラップ: stage0 (カレントの nwcc2) で nwcc.c/nwcclex.c を
+# 生成し、それをコンパイルした stage1 で再生成して固定点を確認する。
+bootstrap	: nwcc2
+	mkdir -p .bootstrap
+	cp nwcc.n nwcclex.n .bootstrap/
+	cd .bootstrap && ../nwcc2 nwcc.n && ../nwcc2 nwcclex.n
+	cp .bootstrap/nwcc.c nwcc.c
+	cp .bootstrap/nwcclex.c nwcclex.c
+	g++ -g -o nwcc2.stage1 nwcc.c nwcclex.c
+	mv nwcc2.stage1 nwcc2
+	cp nwcc2 bin/.
+	cd .bootstrap && ../nwcc2 nwcc.n && ../nwcc2 nwcclex.n
+	cmp .bootstrap/nwcc.c nwcc.c
+	cmp .bootstrap/nwcclex.c nwcclex.c
+	@echo "bootstrap fixed point OK"
+
+# 再生成結果がリポジトリの nwcc.c/nwcclex.c と一致するかだけを確認する。
+check-fixed-point	: nwcc2
+	mkdir -p .bootstrap
+	cp nwcc.n nwcclex.n .bootstrap/
+	cd .bootstrap && ../nwcc2 nwcc.n && ../nwcc2 nwcclex.n
+	cmp .bootstrap/nwcc.c nwcc.c
+	cmp .bootstrap/nwcclex.c nwcclex.c
+	@echo "fixed point OK"
 
 clean	:
 	rm -f nwcc.o
 	rm -f nwcclex.o
 	rm -f *~
 	rm -f '#'*
+	rm -rf .bootstrap
