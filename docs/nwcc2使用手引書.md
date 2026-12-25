@@ -43,7 +43,7 @@ language.n --(nwcc2)--> language.c --(cc / g++)--> language（実行ファイル
                                                 （AST 構築 / C コード出力など）
 ```
 
-生成パーサは `main()` を持ち、単体で実行できます。`Syntax` で指定したエントリ規則を呼び出し、`-o`・`-`・`--trace` の引数を処理します。字句解析や実行時サポートの関数は `nwcclex.c` / `nwcclex.h` にあり、生成パーサと一緒にリンクします。
+生成パーサは `main()` を持ち、単体で実行できます。`Syntax` で指定したエントリ規則を呼び出し、`-o`・`-`・`--trace`・`--trace-tokens`・`--trace-backtrack`・`--coverage`・`--check` の引数を処理します。字句解析や実行時サポートの関数は `nwcclex.c` / `nwcclex.h` にあり、生成パーサと一緒にリンクします。
 
 ### 1.2 2 つの実装スタイル
 
@@ -110,14 +110,18 @@ make clean
 make
 ```
 
-実際の出力:
+実際の出力（オブジェクト未生成時）:
 
 ```text
-g++ -o nwcc2 -g nwcc.c nwcclex.c
+./nwcc2 nwcc.n
+#indent nwcc.c
+g++ -c -g   nwcc.c
+g++ -c -g   nwcclex.c
+g++ -o nwcc2 -g  nwcc.o  nwcclex.o
 cp nwcc2 bin/.
 ```
 
-`make clean` はオブジェクトファイルと一時ファイルを削除します。`nwcc.c` / `nwcclex.c` はリポジトリに含まれる生成済みファイルで、`nwcc.n` / `nwcclex.n` を変更した場合は `make` が既存の `nwcc2` を使って再生成します。nwcc2 自身を書き換える場合は、古い `nwcc2` で生成した結果を新しい `nwcc2` で再生成し、固定点（再生成結果が一致すること）を確認してください。詳しい手順は `nwcc2仕様書.md` の生成コードとビルドの説明を参照してください。
+`make clean` は `nwcc.o` / `nwcclex.o` / 編集一時ファイル / `.bootstrap` を削除します。`nwcc.c` / `nwcclex.c` はリポジトリに含まれる生成済みファイルで、`nwcc.n` / `nwcclex.n` を変更した場合は `make` が既存の `nwcc2` を使って再生成します。`nwcc2` バイナリが無い初回は、同梱の `nwcc.c` / `nwcclex.c` から stage0 を自動生成します。固定点確認は `make check-fixed-point`、2 パスのブートストラップと固定点確認は `make bootstrap`、全体の回帰テストは `make test` で行えます。
 
 引数なしで実行すると使用方法を表示します。
 
@@ -126,7 +130,7 @@ cp nwcc2 bin/.
 ```
 
 ```text
- ./nwcc2 <source> [-o <output>] [--trace] 
+ ./nwcc2 <source> [-o <output>] [--trace] [--trace-tokens] [--trace-backtrack] [--coverage] [--check]
 ```
 
 終了コードは 1 です。
@@ -268,12 +272,13 @@ hello
 
 ### 3.3 scaffold の Makefile の形
 
-`nwcc2 new` が生成する Makefile は次の形です。実際の生成物では `/path/to/nwcc2` の部分に、nwcc2 のディレクトリの絶対パスが入ります。
+`nwcc2 new` が生成する Makefile は次の形です。実際の生成物では `NWCC ?=` の右辺に、作成時に実行した nwcc2 の絶対パスが入ります。`NWCC_ROOT` は `$(NWCC) --runtime-dir` で実行時に解決されます。
 
 ```make
 NWCC ?= /path/to/nwcc2/nwcc2
-RUNTIME ?= /path/to/nwcc2/nwcclex.c
-INCLUDES = -I/path/to/nwcc2
+NWCC_ROOT ?= $(shell $(NWCC) --runtime-dir)
+RUNTIME ?= $(NWCC_ROOT)/nwcclex.c
+INCLUDES = -I$(NWCC_ROOT)
 CC ?= cc
 all: mini
 mini: mini.c nwcclex.o
@@ -320,7 +325,7 @@ Syntax エントリ規則;
 - `Comment "#";` のようにディレクティブで追加の行コメント記号も登録できます。
 - 規則名は英字または `_` で始まり、英数字と `_` を続けられます。ハイフンは使えません（`word-definition` ではなく `word_definition`）。
 - 生成される関数名は規則名そのままです（`word_definition` → `int word_definition()`）。
-- 文法のキーワード（`Suffix`, `Syntax`, `UNTIL`, `SKIP`, `CHECK`, `NOT`）は大文字で書きます。
+- 文法のキーワード（`Suffix`, `Syntax`, `UNTIL`, `SKIP`, `CHECK`, `NOT`, `RECOVER`）は大文字で書きます。
 - 字句の `COMP` によるリテラル照合は大文字小文字を区別します。大小無視が必要なら 5.1 節・5.10 節を参照してください。
 
 ### 4.3 規則の構文
@@ -369,7 +374,7 @@ Syntax エントリ規則;
 - `&Factor` / `!Factor` の中ではアクションは実行されません（構文の判定だけを行います）。
 - アクションだけの規則（`Statement = </ ParseStatement(); /> ;` など）は、生成される後処理で `ErrorFlg` が 0 に戻るため、常に成功します。失敗を返したい場合は C ヘルパ側で状態を別に持ち、次のアクションで判定するか `ErrorStop` を使います。
 - `{ ... }` は入力位置が進まないまま成功が続くと `endless loop occured` で停止します。ループの先頭に `NOT("...")` などの条件を置いてください。
-- 左再帰は規則本体先頭の直接的な自己参照を生成時に検出してエラーにします。間接左再帰は検出されないことがあり、実行時は `too deep nesting` になります。
+- 左再帰は規則本体先頭の直接的な自己参照を生成時に検出してエラーにします。間接左再帰も規則先行集合から通常生成時（`--check` でも）に検出してエラーにします（nullable な規則呼び出しをまたぐ経路は近似のため見逃す場合があり、実行時は `too deep nesting` になります）。
 
 ### 4.6 組み込み字句
 
@@ -385,7 +390,7 @@ Syntax エントリ規則;
 | `CSTRINGS` | C の文字列・文字リテラル。`\n`, `\t`, `\xHH` などのエスケープを解釈して `TOKEN` に格納 |
 | `ANY` | 英数字列（0 文字でも成功）。空白は読み飛ばさない |
 | `A` / `AN` / `N` / `SPACE` | 英字または `_` / 英数字または `_` / 数字 / 空白の 1 文字 |
-| `CR` | 行末まで空白を消費（改行を含む） |
+| `CR` | 行内の空白を消費し、改行または EOF で成功。空白以外の文字があればその文字を戻して失敗 |
 | `C` | 1 文字読み込み（`Char` に格納） |
 | `Eof` | 残りが空白とコメントのみなら成功 |
 | `NotEof` | 空白・コメント以外の文字が残っていれば成功 |
@@ -435,7 +440,7 @@ ID:foo
 ```
 
 - `Comment "..."` は追加の行コメント記号を登録します（最大 8 個、各 15 文字まで）。
-- `BlockComment "開始" "終了"` はカスタムのブロックコメントを追加します（非ネスト）。既定の `//` と `/* */` は常に有効です。
+- `BlockComment "開始" "終了"` はカスタムのブロックコメントを追加します（最大 4 組、各デリミタ 15 文字まで、非ネスト）。既定の `//` と `/* */` は常に有効です。
 - `Space "..."` は空白として扱う文字を C 文字列のエスケープで指定します。
 - `Keywords "if", "then";` に登録した語は `ID` が失敗するようになり、リテラル照合へフォールバックします。これにより `ID` を先に書いてもキーワードを識別子として消費しません。
 - キーワード照合自体は大文字小文字を区別します。大小無視が必要な場合は 5.10 節の `NwccKeyword` を使ってください。
@@ -503,7 +508,7 @@ ok
 失敗例（入力 `x a b`）:
 
 ```text
-# 1:1 : error... "a" is missing 
+# 1:1 : error... "a" is missing [rule: Main]
     x a b
     ^
 ```
@@ -520,9 +525,9 @@ Main = ( "a" ~ "b" | "a" "c" ) </ fprintf(pr, "cut-example\n"); /> Eof ;
 入力 `a c` の実行結果:
 
 ```text
-# 1:2 : error... "b" is missing 
+# 1:3 : error... "b" is missing [rule: Main]
     a c
-     ^
+      ^
 ```
 
 `~` がなければ `"a" "b"` の失敗後に `"a" "c"` を試して成功します。アクションを実行した枝も自動的にコミットされる点に注意してください。
@@ -626,7 +631,7 @@ INC
 生成パーサの `main` は生成コード側にあります（`Syntax` 宣言がある場合）。
 
 ```text
-parser <source> [-o <output>] [--trace]
+parser <source> [-o <output>] [--trace] [--trace-tokens] [--trace-backtrack] [--coverage] [--check]
 ```
 
 | 指定 | 動作 |
@@ -638,10 +643,10 @@ parser <source> [-o <output>] [--trace]
 | `--trace-tokens` | 成功したトークンを `tok ID abc @1:1` の形式で出力 |
 | `--trace-backtrack` | バックトラックによる位置復元を `backtrack alt @1:1` の形式で出力 |
 | `--coverage` | 解析後に規則ごとの実行回数と未実行規則一覧を出力 |
-| `--check` | 出力ファイルを作らず文法検査のみ行う（nwcc2 自身向け） |
+| `--check` | 出力ファイルを作らずに解析のみ行う（生成パーサでは文法検査は行わず、nwcc2 自身では文法検査モードになる） |
 | 引数なし | `OutputSuffix` が空なら REPL モード。`RdFp = stdin`, `pr = stdout`, `NwccIsRepl = 1` |
 
-出力ファイル名は、`Suffix in, out;` の場合、入力 `foo.in` に対して `foo.out` になります。入力と出力の拡張子が同じ場合は `input/output suffix error` になります。`-o` を指定すると入力拡張子のチェックを回避できます。生成途中の出力ファイルはエラー時に削除されます。
+出力ファイル名は、`Suffix in, out;` の場合、入力 `foo.in` に対して `foo.out` になります。入力と出力の拡張子が同じ場合は `input/output suffix error` になります。`-o` を指定すると入力拡張子のチェックを回避できます。入力拡張子のチェックは、`-o` 未指定・入力が `-` 以外・`OutputSuffix` が空でない場合にのみ行われます（`OutputSuffix` が空なら拡張子は検査されません）。生成途中の出力ファイルはエラー時に削除されます。
 
 ### 5.8 nwcc2 自身を CLI として使う
 
@@ -682,7 +687,7 @@ $NWCC_ROOT/nwcc2 --cflags                     # -I<runtime-dir>
 | `ErrorStopMsg(msg)` | 書式解釈なしでエラーを表示して `exit(1)` |
 | `NwccCommit()` | 現在の枝をコミット済みにする（`~` が生成） |
 | `NwccNoteError(msg)` / `NwccOverrideError(msg)` | 最遠失敗位置のメッセージを記録 / 上書きする |
-| `NwccGetErrorMsg()` / `NwccResetErrors()` | 記録した最遠エラーメッセージを取得 / エラー記録とコミットカウンタを初期化 |
+| `NwccGetErrorMsg()` / `NwccResetErrors()` | 記録した最遠エラーメッセージを取得 / エラー記録・コミットカウンタ・`NwccErrorCount` を初期化 |
 | `NwccResetLexerConfig()` / `NwccAddLineComment(s)` / `NwccAddBlockComment(s, e)` / `NwccAddKeyword(s)` / `NwccSetSpaceChars(s)` | 字句設定を初期化 / 追加する（生成コードの `NwccMain` がディレクティブから自動設定） |
 | `NwccDepthEnter()` / `NwccDepthLeave()` / `NwccTraceEnter(name)` / `NwccTraceLeave(name)` | 再帰の深さ監視と `--trace` 表示。生成規則が自動で呼ぶ |
 | `NwccGetCtx()` / `NwccSetCtx(ctx)` / `NwccNewCtx(user)` | `Context;` 用のコンテキスト管理 |
@@ -837,7 +842,7 @@ stmt = RECOVER(good, ";") ;
 good = "ok" ";" ;
 ```
 
-`RECOVER(Term, "同期1", ...)` は `Term` が失敗すると診断を出力して同期文字列まで（文字列リテラル内は無視して）読み飛ばし、解析を続けます。入力末尾では回収せず失敗を返すので `{ ... }` の終了条件になります。同期文字列は 1 つ以上（最大 32 個、各 1〜255 バイト）必要で、入れ子の `RECOVER` や同期文字列のない `RECOVER(Term)` は生成時にエラーになります。回収したエラー数は `NwccErrorCount` に入り、`NwccMain()` は 1 を返します。
+`RECOVER(Term, "同期1", ...)` は `Term` が失敗すると診断を出力して同期文字列まで（文字列リテラル内は無視して）読み飛ばし、解析を続けます。入力末尾では回収せず失敗を返すので `{ ... }` の終了条件になります。同期文字列は 1 つ以上（最大 32 個、各 1〜255 バイト）必要で、入れ子の `RECOVER` や同期文字列のない `RECOVER(Term)` は生成時にエラーになります。回収したエラー数は `NwccErrorCount` に入り、`NwccMain()` は 1 を返します（ファイル/stdin 入力時はそのまま終了コードになります）。
 
 #### `Operators` と `NoActionCommit`
 
@@ -867,7 +872,7 @@ $NWCC_ROOT/nwcc2 fmt -i --col 40 grammar.n    # 単一行アクションの列�
 $NWCC_ROOT/nwcc2 test grammar.n tests         # golden test
 ```
 
-`nwcc2 test` は `tests/` の `<base>.<入力拡張子>` を `parser -` で実行し、`<base>.expected`（標準出力一致）または `<base>.err`（標準エラーに含まれる文字列）で判定します。文法と同じ場所の `<base>_rt.c` は自動で追加リンクします。
+`nwcc2 test` は `tests/` の `<base>.<入力拡張子>` を `parser -` で実行し、`<base>.expected`（標準出力一致）または `<base>.err`（標準エラーに含まれる文字列）で判定します。文法ファイルと同じベース名の `<grammar-base>_rt.c` は自動で追加リンクします。
 
 ## 6. 言語を実際に作る手順（組み合わせ編）
 
@@ -1291,7 +1296,7 @@ AST インタプリタでは、アクションでノードを組み立て、ラ�
 生成パーサの `main` は次のように動作します。
 
 - `OutputSuffix` が空で引数なし → `RdFp = stdin`, `pr = stdout`, `NwccIsRepl = 1` で `NwccMain()` を呼ぶ。
-- 入力ファイルあり → 入力拡張子を確認して `RdFp` を開き、`OutputSuffix` があれば対応する出力ファイルを開いて `NwccMain()` を呼ぶ。
+- 入力ファイルあり → `OutputSuffix` がある場合は入力拡張子を確認して `RdFp` を開き、`OutputSuffix` があれば対応する出力ファイルを開いて `NwccMain()` を呼ぶ（`OutputSuffix` が空なら拡張子チェックはせず `pr = stdout`）。
 - `-` → 標準入力を一時ファイルへ読み込んで `RdFp` に設定する。
 - `--trace` → `NwccTrace = 1` にして規則の入退場を標準エラーへ出す。
 
@@ -1356,12 +1361,12 @@ REPL では、1 行の解析に失敗してもプロセスを終了させたく�
 # 6:1 : error... cannot open include file: missing.n
 ```
 
-重複規則:
+重複規則（`Target C; Suffix in; Syntax Main; Main = A ; A = "b" ;` の後に `A = "c" ;` を続けた場合）:
 
 ```text
-# 4:2 : error... duplicate rule: A
-    A = "b" ;
-     ^
+# 5:4 : error... duplicate rule: A
+    A = "c" ;
+       ^
 ```
 
 ### 8.2 生成パーサの実行時エラー
@@ -1376,7 +1381,7 @@ Main = "a" Eof ;
 入力 `zzz`:
 
 ```text
-# 1:1 : error... "a" is missing 
+# 1:1 : error... "a" is missing [rule: Main]
     zzz
     ^
 ```
@@ -1393,7 +1398,7 @@ Main = "a" Eof ;
 |------|-----------|
 | `nwcc.h: No such file or directory` | `cc` に `-I "$NWCC_ROOT"` を渡していない |
 | `undefined reference to NwccMain` / `main` 関連 | 生成 `.c` と一緒に `$NWCC_ROOT/nwcclex.c` をリンクしていない |
-| `input file must be *.in : ...` | `Suffix` の入力拡張子と入力ファイル名が不一致（`-` を使うか拡張子を合わせる。`-o` で回避可） |
+| `input file must be *.in : ...` | `OutputSuffix` があるときに入力拡張子が `Suffix` の入力拡張子と不一致（`-` を使うか拡張子を合わせる。`-o` または `OutputSuffix` を空にして回避可） |
 | `input/output suffix error a == a` | `Suffix in, in;` のように入力と出力の拡張子が同じ。異なる値にする |
 | `"x" is missing` が入力の途中で出る | 文法の順序・空白・リテラル境界（`"if"` は `if1` にマッチしない）を確認する |
 | C コンパイルで C++ のエラーが出る | `Target C;` を付けて生成し直す。または `g++` でビルドする |
@@ -1442,14 +1447,18 @@ make test
 出力の末尾:
 
 ```text
-ok   HEXNUM and BINNUM are available as builtins
-ok   Include directive expands grammar fragments
-ok   -o allows arbitrary grammar filenames
-ok   nwcc2 new scaffolds a buildable language
-ok   nwcc_rt.h arena, AST, REPL and precedence helpers
-ok   nwcclex common keyword/op/RunSource/variable helpers
-ok   reusable NwccExpr grammar builds and evaluates expressions
-ok   NwccRunSource handles REPL continuation lines
+ok   nwcc2 new --template calc scaffolds a runnable interpreter
+ok   NwccExpr evaluator rejects overly deep expression trees without crashing
+ok   nwcc2 fmt aligns actions without changing generated C
+ok   RECOVER reports multiple errors, skips to sync tokens and finishes
+ok   nwcc2 test runs golden cases and detects mismatches
+ok   nwcc2 fmt clamps or rejects --col values safely
+ok   nwcc2 fmt -i replaces the grammar atomically without following a temp symlink
+ok   nwcc2 test removes its temporary directory on generation failure
+ok   RECOVER rejects missing/too-long/too-many sync strings and nesting at generation
+ok   rule context survives nesting deeper than the 512-frame rule stack
+ok   --runtime-dir resolves the executable found via PATH
+ok   linter handles a 50000-rule left-recursion chain without stack overflow
 -----
 71 passed, 0 failed
 ```

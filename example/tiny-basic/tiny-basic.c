@@ -117,6 +117,13 @@ if (FilePointSave() == _nwcc_loop_pos)
 if (!_nwcc_loop_hard_fail) { ErrorFlg = 0; MESG = NULL; }
 }
 if(!ErrorFlg){
+extern int Eof();
+ErrorFlg = Eof();
+MESG="Eof is missing ";
+if (ErrorFlg) {
+NwccNoteError(MESG);
+}
+if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_1; }
 }
 _nwcc_seq_end_1: ;
 }

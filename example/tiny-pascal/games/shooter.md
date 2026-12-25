@@ -56,4 +56,4 @@ make shoot < /dev/null     # キーなしでも敵に当たるまで実行
 printf 'dddd' | ./shooter  # 右へ 4 回移動してから実行
 ```
 
-出力に `ESC[2J`（画面クリア）、`ESC[row;colH`（カーソル移動）、`SCORE=` / `LIVES=` が含まれることを確認してください。既存ゲームの回帰確認は `make -C .. test` です。
+出力に `ESC[2J`（画面クリア）、`ESC[row;colH`（カーソル移動）、`SCORE=` / `LIVES=` が含まれることを確認してください。コンパイラ本体の回帰確認は `make -C .. test` です。

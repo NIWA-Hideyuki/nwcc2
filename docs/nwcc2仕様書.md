@@ -62,19 +62,21 @@ make
 
 生成された `nwcc2` が `bin/` にもコピーされます。
 
+`make test` で全体の回帰テスト、`make check-fixed-point` で再生成結果がリポジトリの `nwcc.c`/`nwcclex.c` と一致するかの確認、`make bootstrap` で 2 パスのブートストラップと固定点確認を行えます。初回ビルドで `./nwcc2` が無い場合は、同梱の `nwcc.c`/`nwcclex.c` から stage0 を自動生成します（Makefile の `STAGE0`）。`make clean` は `nwcc.o` / `nwcclex.o` / 編集一時ファイル / `.bootstrap` を削除し、`nwcc2` 本体と生成済みの `nwcc.c` / `nwcclex.c` は残します。
+
 ### 3.2 文法からパーサを生成
 
 ```
 ./nwcc2 grammar.n
 ```
 
-入力ファイルの拡張子は `Suffix` 宣言の第 1 引数と一致している必要があります。出力ファイル名は拡張子を第 2 引数に置換した名前になります。第 2 引数を省略した場合は出力ファイルは作成されず、`pr` は標準出力になります。
+入力ファイルの拡張子は、通常の出力ファイル生成時（`-o` 未指定、入力が `-` 以外、`OutputSuffix` が空でない場合）に `Suffix` 宣言の第 1 引数と一致している必要があります。出力ファイル名は拡張子を第 2 引数に置換した名前になります。第 2 引数を省略した場合は出力ファイルは作成されず、`pr` は標準出力になります。
 
 ### 3.3 生成パーサのコンパイルと実行
 
 ```
-g++ -c -g grammar.c
-g++ -c -g /path/to/nwcclex.c -o nwcclex.o
+g++ -I /path/to/nwcc2 -c -g grammar.c
+g++ -I /path/to/nwcc2 -c -g /path/to/nwcc2/nwcclex.c -o nwcclex.o
 g++ -o grammar grammar.o nwcclex.o
 ./grammar input.n
 ```
@@ -82,12 +84,17 @@ g++ -o grammar grammar.o nwcclex.o
 生成パーサは次の引数を受け付けます。
 
 ```
-./grammar <source> [-o <output>] [--trace]
+./grammar <source> [-o <output>] [--trace] [--trace-tokens] [--trace-backtrack] [--coverage] [--check]
 ```
 
 - `-o <output>`: 出力ファイルを明示します。`-o -` なら標準出力。
 - `-`: 標準入力を入力にします（内部的に一時ファイルへ読み込むため先読み可能）。出力は標準出力（`-o` 指定時はその先）。
 - `--trace`: 生成パーサの各規則の入退場を標準エラーへ `> Rule` / `< Rule` で出力します。
+- `--trace-tokens`: 成功したトークンを標準エラーへ `tok <種別> <値> @<行>:<列>` で出力します。
+- `--trace-backtrack`: バックトラックによる位置復元を標準エラーへ出力します。
+- `--coverage`: 解析後に規則ごとの実行回数と未実行規則を出力します。
+- `--check`: 出力ファイルを作らずに解析だけを行います（生成パーサでは文法検査は行いません）。
+- 入力拡張子のチェックは、`-o` 未指定・入力が `-` 以外・`OutputSuffix` が空でない場合にのみ行われます（`OutputSuffix` が空なら拡張子は検査されません）。
 - `OutputSuffix` が空で引数なしの場合は標準入力から REPL として動作します（`NwccIsRepl = 1`）。
 
 ## 4. `.n` ファイルの構造
@@ -104,10 +111,10 @@ Entry = ... ;
 ```
 
 - 先頭のアクション (`C/C++` コードブロック) は省略できます。必要な場合は先頭に `</ ... />` を置きます。
-- ディレクティブ (`Comment`, `BlockComment`, `Space`, `Keywords`, `Target`, `Static`, `Context`, `Include`) は先頭アクションの前後、`Suffix` の前、`Syntax` の後に書けます。
-- `Comment "記号";` は言語固有の行コメント記号を追加します（最大 8 個、各 15 文字まで）。
+- ディレクティブ (`Comment`, `BlockComment`, `Space`, `Keywords`, `Operators`, `Target`, `Static`, `Context`, `NoActionCommit`, `Include`) は先頭アクションの前後、`Suffix` の前、`Syntax` の後に書けます（`Include` は行頭の単独行を前処理でテキスト展開します）。
+- `Comment "記号";` は言語固有の行コメント記号を追加します（最大 8 個、各 15 文字まで）。`BlockComment "開始" "終了";` はカスタムのブロックコメントを追加します（最大 4 組、各デリミタ 15 文字まで、非ネスト）。
 - コメントは `//` と `/* ... */` が使用できます。
-- キーワード (`Suffix`, `Syntax`, `UNTIL`, `SKIP`, `CHECK`, `NOT`) は大文字で記述します。
+- キーワード (`Suffix`, `Syntax`, `UNTIL`, `SKIP`, `CHECK`, `NOT`, `RECOVER`) は大文字で記述します。
 - `Suffix` と `Syntax` は単体で実行するパーサには必要です。`nwcclex.n` のように他の生成パーサとリンクして使う実行時モジュールでは省略できます。
 
 ### 4.2 アクション
@@ -126,7 +133,7 @@ Entry = ... ;
 - `RdFp`: 入力ファイルの `FILE*`
 - `TOKEN`: 直近の字句 (`char` 配列)
 - `tokenPt`: `TOKEN` の書き込み位置
-- `Char`: 内部変数（`nwcclex.c` で定義。ヘッダに宣言がないためアクションからは直接参照できません）
+- `Char`: `nwcclex.c` で定義されるグローバル変数（`nwcc.h` / `nwcclex.h` に宣言がないため、アクションから参照するには利用者側で `extern int Char;` を宣言します）
 - `ErrorFlg`: エラー状態 (0 = 成功)
 - `MESG`: エラーメッセージ
 
@@ -162,7 +169,7 @@ const char* InputSuffix="scm";
 const char* OutputSuffix="";
 ```
 
-`InputSuffix` と `OutputSuffix` が同じ値だと実行時エラーになります。
+`InputSuffix` と `OutputSuffix` が同じ値だと実行時エラーになります。生成パーサの入力拡張子チェックは、`-o` 未指定・入力が `-` 以外・`OutputSuffix` が空でない場合にのみ実行されます（`OutputSuffix` が空なら拡張子は検査されません）。
 
 ### 4.4 Syntax 宣言
 
@@ -308,7 +315,7 @@ S = "a" </! fprintf(stderr, "FAILED A\n"); /> ;
 | `SPACE` | 空白文字 1 文字 |
 | `STRINGS` | クォート文字列 (`'...'` または `"..."`)。内容を `TOKEN` に格納 (クォートは除く。コメント記号や `/>` もそのまま格納) |
 | `CSTRINGS` | C の文字列・文字リテラル (`'...'` または `"..."`)。C のエスケープシーケンス (改行・タブ・16 進など) を解釈して `TOKEN` に格納 (クォートは除く) |
-| `CR` | 行末まで空白を消費 (改行を含む) |
+| `CR` | 行内の空白を消費し、改行または EOF で成功。空白以外の文字があればその文字を戻して失敗 |
 | `C` | 1 文字読み込み (`Char` に格納) |
 | `Eof` | 入力の残りが空白とコメントのみなら成功 (EOF) |
 | `NotEof` | 入力に空白・コメント以外の文字が残っていれば成功 |
@@ -316,7 +323,7 @@ S = "a" </! fprintf(stderr, "FAILED A\n"); /> ;
 | `UNTIL` | キーワード (Factor として使用) |
 | `SKIP` | キーワード (Factor として使用) |
 
-`ID` / `WRD` / `NUM` / `FNUM` / `STRINGS` / `CSTRINGS` は先頭の空白とコメントを読み飛ばします。`ANY` は読み飛ばしません。`CSTRINGS` は C の文字列・文字リテラルと同様に `\n`, `\t`, `\xHH` などのエスケープを解釈して `TOKEN` に格納します（クォートは除く）。
+`ID` / `WRD` / `NUM` / `FNUM` / `HEXNUM` / `BINNUM` / `OP` / `STRINGS` / `CSTRINGS` は先頭の空白とコメントを読み飛ばします。`ANY` は読み飛ばしません。`CSTRINGS` は C の文字列・文字リテラルと同様に `\n`, `\t`, `\xHH` などのエスケープを解釈して `TOKEN` に格納します（クォートは除く）。
 
 ヘッダ `nwcclex.h` には `J`, `JA` も宣言されていますが、提供される実行時ライブラリには実装が含まれません。使用する場合は利用者側で実装する必要があります。`CSTRINGS` は実装済みです。
 
@@ -353,7 +360,7 @@ S = "a" </! fprintf(stderr, "FAILED A\n"); /> ;
 | `NwccNoteError(msg)` | 最遠失敗位置のエラーメッセージを記録する |
 | `NwccOverrideError(msg)` | 同じ位置ならメッセージを上書きする |
 | `NwccGetErrorMsg()` | 記録した最適なエラーメッセージを返す |
-| `NwccResetErrors()` | エラー記録とコミットカウンタを初期化する |
+| `NwccResetErrors()` | エラー記録・コミットカウンタ・`NwccErrorCount` を初期化する |
 | `NwccAddLineComment(s)` / `NwccResetLexerConfig()` | 追加の行コメント記号を登録/初期化する |
 
 ### 6.1 共通言語支援 (`nwcclex.n`)
@@ -367,7 +374,7 @@ S = "a" </! fprintf(stderr, "FAILED A\n"); /> ;
 | `NwccTermRaw()` / `NwccTermRestore()` | 端末を非カノニカル・エコーなしにする / 元に戻す。終了時と SIGINT で自動復元 |
 | `NwccInkey()` | 非ブロックのキー入力。押されていれば文字コード、なければ -1.0 |
 | `NwccSleep(sec)` | 指定秒だけ停止する（割り込み時は残り時間を再実行） |
-| `NwccRandom()` | [0,1) の擬似乱数 (xorshift64*) |
+| `NwccRandom()` | [0,1) の擬似乱数 (SplitMix64 系の 64 ビット生成) |
 | `NwccClrScreen()` | 画面クリアとカーソルを左上へ移動 |
 | `NwccExprNode` / `NwccExprKind` / `NwccExprRoot()` | 共通式文法 `NwccExpr` が組み立てた式木とノード種別 |
 | `NwccExprEvalRoot(&err)` / `NwccExprValue(node, &err)` | 式木を数値評価する。エラー時は `err` を 1 にして 0.0 を返す |
@@ -380,9 +387,9 @@ S = "a" </! fprintf(stderr, "FAILED A\n"); /> ;
 
 - `ErrorFlg` が 0 以外のとき解析失敗です。
 - `MESG` にエラーメッセージが格納されます。
-- 最遠失敗位置 (`NwccBestPos`) のメッセージ・期待トークン集合・規則スタックを保持し、`NwccGetErrorMsg()` は `... is missing (expected one of: "a", "b") [rule: Factor <- Expr <- Main]` のような結合メッセージを返します。単一候補のときは従来形式のままです。
+- 最遠失敗位置 (`NwccBestPos`) のメッセージ・期待トークン集合・規則スタックを保持し、`NwccGetErrorMsg()` は `... is missing (expected one of: "a", "b") [rule: Factor <- Expr <- Main]` のような結合メッセージを返します。期待トークン集合は候補が 2 つ以上のときだけ付き、`[rule: ...]` は規則スタックがあるとき付きます。
 - `ErrorStop` / `ErrorStopMsg` は現在位置の `# 行番号:列番号 : error... メッセージ` と該当行・キャレットを標準エラー出力に出し、出力ファイルを閉じて削除し `exit(1)` します。生成された `NwccMain()` は最遠失敗位置を使う `ErrorStopBest(NwccGetErrorMsg())` を呼びます。
-- `NwccMain()` は `NwccErrorCount`（`RECOVER` が回収したエラー数）が 1 以上なら 1、そうでなければ 0 を返します。生成パーサの `main` はその戻り値をプロセスの終了コードとして返します。
+- `NwccMain()` は `NwccErrorCount`（`RECOVER` が回収したエラー数）が 1 以上なら 1、そうでなければ 0 を返します。生成パーサの `main` はファイル/stdin 入力時はその戻り値を終了コードとして返します（引数なしの REPL 起動時は 0 を返します）。
 - `RECOVER(Term, "同期1", "同期2", ...)` は `Term` が失敗したとき、`NwccRecoverReport()` でエラーを表示して（終了せず）`NwccRecoverSkipTo(...)` で同期文字列まで（文字列リテラル内の区切りは無視して）読み飛ばし、`ErrorFlg` を 0 に戻して解析を続けます。入力末尾 (EOF) では回収せず失敗をそのまま返すので、ループの終了条件として使えます。同期文字列は 1 つ以上必要で（最大 32 個、各 1〜255 バイト）、入れ子の `RECOVER` や同期文字列のない `RECOVER(Term)` は生成時にエラーになります。
 
 ## 8. 生成コードの構造
@@ -407,7 +414,7 @@ S = "a" </! fprintf(stderr, "FAILED A\n"); /> ;
 - `Target C` は C99 準拠コードを出力します。生成規則の深さ・トレース管理は `NwccDepthEnter`/`NwccTraceEnter` 関数に移行し、`nwcclex.h` の C++ クラスは `#ifdef __cplusplus` 内にあります。`nwcclex.c` は C コンパイラでもコンパイル可能です。
 - `BlockComment` は設定した開始/終了デリミタの非ネストのみ対応します（既定の `/* */` は従来どおりネスト対応）。
 - `STRINGS` はエスケープシーケンスを処理しません。
-- 文字列リテラルマッチ (`COMP`) は単語境界を検査するため、識別子の一部としてのマッチは失敗します (例: `"a"` は `"ab"` の先頭にマッチしない)。
+- 文字列リテラルマッチ (`COMP`) は、末尾が英数字または `_` のとき単語境界を検査するため、識別子の一部としてのマッチは失敗します (例: `"a"` は `"ab"` の先頭にマッチしない)。
 - ループの終了検出はファイル位置の変化に基づきます。入力位置が進まない成功ループはエラーになります。
 - `ErrorStop` はプロセスを終了するため、以降の処理は実行されません。出力ファイルは閉じられ、`OutputFileName` が設定されていれば削除されます。複数エラーを報告したい場合は `RECOVER(...)` を使います。`RECOVER` の内側では、アクション実行後の副作用は戻りません。
 - 生成パーサの再帰呼び出しが深すぎる場合は `too deep nesting` エラーで終了します (スタックオーバーフロー防止)。
@@ -467,7 +474,7 @@ Main = p:Pair </ fprintf(pr, "%ld\n", ((Node*)p)->x); /> Eof ;
 ### 11.4 字句ディレクティブと Include
 
 - `Comment "#";`, `BlockComment "(*" "*)";`, `Space " \t\r\n";`, `Keywords "if", "then";`, `Operators "<=", "<", "+";`。
-  `Space` は C 文字列エスケープを解釈します。`Keywords` 登録語は `ID` を失敗させ、リテラル照合へフォールバックします。`Operators` で登録した演算子は組み込み字句 `OP` が最長一致で読みます（登録語が英数字で終わる場合は単語境界を検査します）。
+  `Space` は C 文字列エスケープを解釈します。`Keywords` 登録語は `ID` を失敗させ、リテラル照合へフォールバックします。`Operators` で登録した演算子は組み込み字句 `OP` が最長一致で読みます（登録語が英数字で終わる場合は単語境界を検査します）。限度は `Comment` 8 個/15 文字、`BlockComment` 4 組/15 文字、`Keywords` 128 語/31 文字、`Operators` 64 語/15 文字です。
 - `NoActionCommit;`: 文法内のアクション実行による枝のコミットを無効化します（先頭アクションの `/* NWCC_NO_ACTION_COMMIT */` と同等）。
 - `HEXNUM` / `BINNUM` / `OP` を組み込み字句に追加。
 - `Include "file.n";` で文法フラグメントをテキスト展開します。
@@ -498,22 +505,22 @@ nwcc2 --cflags
 - `--trace-tokens`: `tok ID abc @1:1` / `tok lit ; @1:4` のようにトークンと位置を標準エラーへ出力します。
 - `--trace-backtrack`: `backtrack alt @1:1` のようにバックトラック試行を出力します。
 - `--coverage`: 解析後に規則ごとの実行回数と `uncovered: ...` を出力します。
-- `--check` は生成パーサのドライバでも受け付けますが、`RECOVER` によるエラー回収を伴う文法では出力ファイルを生成しません。
+- `--check` は生成パーサのドライバでも受け付けられ、その場合は入力の解析だけを行って出力ファイルを作りません（`nwcc2` 自身の `--check` が行う文法検査は行いません）。
 - `fmt`: 単一行アクションの `</` 開始列を `--col`（既定 40、16〜1000 に丸める）へタブと空白で揃えます。数値でない `--col` はエラーにします。アクション本体・複数行アクション・文字列/コメント内の `</` は変更しません。`-i` は同じディレクトリに `mkstemp` で一時ファイルを作り、パーミッションを保って `rename` します（元ファイルがシンボリックリンクでもリンク先を書き換えず、置換します）。指定なしなら標準出力へ出します。
 - `test`: 文法からパーサを生成・コンパイルし、ケースディレクトリ（既定は文法ファイルの隣の `tests/`）の `<base>.<input-suffix>` を `parser -` で実行します。
   - `<base>.expected` があれば終了コード 0 かつ標準出力が一致することを検査します。
   - `<base>.err` があれば標準エラーにその内容（前後の空白を除いた部分文字列）が含まれることを検査します（終了コードは問いません）。
   - どちらもなければ終了コード 0 のみを検査します。
-  - 文法と同じ場所に `<base>_rt.c` があれば自動で追加コンパイルします。追加ファイルは `--with` でも指定できます。コンパイラは環境変数 `CXX`（既定 `g++`）を使います。
+  - 文法ファイルと同じベース名の `<grammar-base>_rt.c` があれば自動で追加コンパイルします。追加ファイルは `--with` でも指定できます。コンパイラは環境変数 `CXX`（既定 `g++`）を使います。
 
 ### 12.2 文法リンタ（`--check`）
 
-- 間接左再帰: 規則の先頭位置に現れる規則参照（選択肢・グループ・省略・繰り返し・先読みを含む）からグラフを作り、循環を `indirect left recursion at line N: A -> B -> A` としてエラーにします。上限は 1 つの循環につき最初に見つかったものだけです。
+- 間接左再帰: 規則の先頭位置に現れる規則参照（選択肢・グループ・省略・繰り返し・先読みを含む）からグラフを作り、循環を `indirect left recursion at line N: A -> B -> A` としてエラーにします。循環が複数あっても報告されるのは最初に見つかった 1 つだけです。
 - 未参照規則: `Syntax` エントリ規則からも他の規則からも参照されない規則を警告します（`Syntax` のないランタイムモジュールでは検査しません）。
 - 未定義参照: 規則から参照されているが定義されていない識別子を警告します（C ヘルパーを直接 Factor として呼ぶ場合も該当するので注意）。
 - 未定義エントリ規則: `Syntax X;` の `X` が定義されていなければ警告します。
 - 空になり得るループ: `{ ... }` の本体が空文字列にマッチし得る場合、通常生成時も警告します（実行時の `endless loop occured` を事前に知らせるため）。
-- 既知の近似: 否定先読みや意味述語の中身、C の `#include` で取り込んだ外部規則は解析しません。
+- 既知の近似: 意味述語 (`?{ ... }`) の中身や C の `#include` で取り込んだ外部規則は解析しません。先読み `&Factor` / `!Factor` の中の規則参照は検査対象になります。nullability は規則参照を消費するものとして計算するため、nullable な規則だけを本体に持つループは警告しません。
 
 ### 12.3 位置情報 API
 
@@ -539,7 +546,7 @@ good   = "ok" ";" ;
 - `RECOVER(Term, "同期1", ...)` は Factor の 1 つです。`Term` が成功すればそのまま成功します。同期文字列を 1 つ以上（最大 32 個、各 1〜255 バイト）指定する必要があり、入れ子の `RECOVER` は生成時のエラーです。
 - `Term` が失敗し、かつ現在位置が EOF でなければ、`NwccRecoverReport()` が最遠失敗位置の診断（`# 行:列 : error...` + 該当行 + キャレット）を標準エラーへ出力し、`NwccRecoverSkipTo("同期1", ...)` が同期文字列のどれかを消費するまで読み飛ばします（`"..."` / `'...'` 文字列リテラル内は対象外）。`NwccErrorCount` が増え、`ErrorFlg` は 0 に戻ります。
 - EOF では回収せず `ErrorFlg` を残すので、`{ RECOVER(stmt, ";") }` のループは入力末尾で正常に終了します。
-- `NwccMain()` は `NwccErrorCount > 0` のとき 1 を返し、生成パーサの `main` はそのまま終了コードにします。カスタムランタイムでは `Program()` 後に `NwccErrorCount` を確認してください。
+- `NwccMain()` は `NwccErrorCount > 0` のとき 1 を返し、生成パーサの `main` はファイル/stdin 入力時はその値を終了コードにします（引数なしの REPL 起動時は 0 を返します）。カスタムランタイムでは `Program()` 後に `NwccErrorCount` を確認してください。
 - 内部の `Term` で実行済みのアクションの副作用は戻りません。同期文字列は「そこまで読み飛ばして消費する」対象なので、外側の文法が消費する区切り語（例: `end`）を同期文字列にすると構造が壊れる場合があります。
 
 ### 12.5 Operators と NoActionCommit

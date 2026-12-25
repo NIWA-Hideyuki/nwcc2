@@ -286,7 +286,7 @@ key pressed
 ```
 
 - `inkey` / `inkey()` は非ブロックです。キーが押されていれば ASCII コード (0〜255)、押されていなければ `-1` を返します。
-- 端末では Enter を押さずに 1 キーを読み取ります (呼び出し中だけエコーが無効になり、すぐ元に戻ります)。
+- 端末では Enter を押さずに 1 キーを読み取ります。初回呼び出しで raw モード (ICANON/ECHO オフ) に切り替え、実行中はそのまま維持します (終了時と SIGINT で元に戻ります)。
 - 数値式ならどこでも使えます。`if k = -1 then` で「キーなし」、`if k > 0 then` で「何か押された」を判定できます。
 - 矢印キーなどのエスケープシーケンスは先頭の `27` (ESC) が返ります。
 - ファイルからプログラムを読み込む場合も、キーは標準入力から読みます。
@@ -294,7 +294,7 @@ key pressed
 ### 4.7 エラー時の挙動
 
 - 実行時エラー (`array not dimensioned` など) は行番号付きで表示され、その行の残りの文を読み飛ばして続行します。
-- 構文エラーはパーサが報告して終了します (exit code 1)。
+- 構文エラーはファイル実行では診断を表示して exit code 1 で終了します。REPL では診断を表示して次の入力へ進みます。
 
 ---
 
@@ -806,7 +806,7 @@ end
 
 ### 7.2 構文エラー
 
-構文エラーは nwcc2 の生成パーサが報告し、exit code 1 で終了します。次の内容で `bad.bas` を作成します:
+構文エラーはファイル実行では nwcc2 の生成パーサが診断を表示して exit code 1 で終了します。次の内容で `bad.bas` を作成します:
 
 ```basic
 print (1 + 2
@@ -818,7 +818,9 @@ end
 ```
 
 ```text
-# 2 : error... BkCloseParen is missing 
+# 2:1 : error... BkMulOp is missing (expected one of: BkMulOp, BkAddOp, BkCmpOp, BkCloseParen, primary, unary, mul_expr, add_expr, cmp_expr, expr, print_stmt, statement) [rule: mul_expr <- add_expr <- cmp_expr <- expr <- primary <- unary <- mul_expr <- add_expr]
+    end
+    ^
 ```
 
 ```basic
@@ -828,10 +830,14 @@ end
 ```
 
 ```text
-# 1 : error... BkAssign is missing 
+# 1:5 : error... BkOpenParen is missing (expected one of: BkOpenParen, BkAssign, assign_stmt, statement) [rule: assign_stmt <- statement <- program <- Main]
+    FOO 1
+        ^
 ```
 
-- `... is missing` の部分は、その位置で期待された文法要素 (マッチャ) の名前です。
+- `... is missing` の部分は、最遠失敗位置で期待された文法要素 (マッチャ) の名前です。
+- `(expected one of: ...)` は同じ位置で期待された候補、`[rule: ...]` は失敗時の規則スタック (内側から) です。
+- 構文エラー時は実行フェーズへ進まないため、その入力バッファ内の文 (エラーより前の文を含む) は実行されません。ファイル実行では exit code 1 で終了し、REPL では次の入力へ進みます。
 - `if` を `end if` で閉じ忘れると `BkEndIf is missing` になります。
 
 ### 7.3 REPL でのエラー
@@ -847,7 +853,7 @@ tiny-basic  (REPL: 終わるには EOF / Ctrl-D)
 # 1 : error... array not dimensioned: a
 ```
 
-REPL でも行単位で復帰し、次の入力を待ちます。
+REPL でも行単位で復帰し、次の入力を待ちます。構文エラーでも診断を表示して次の入力へ進みます。
 
 ---
 

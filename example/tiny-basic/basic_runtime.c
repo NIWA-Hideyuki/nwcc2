@@ -117,7 +117,7 @@ static int   bk_nvars = 0;
 static BkArr bk_arrs[BK_MAXARR];
 static int   bk_narrs = 0;
 
-/* xorshift64* による疑似乱数: [0,1) を返す */
+/* SplitMix64 系の 64 ビット疑似乱数: [0,1) を返す */
 static uint64_t bk_rng_state = 0x9e3779b97f4a7c15ULL;
 static void bk_rng_init(void) {
   uint64_t s = (uint64_t)time(NULL);
@@ -1109,6 +1109,8 @@ static void bk_exec_root(StmtList* l) {
  * ドライバ
  * ==================================================================== */
 
+static int bk_repl_mode = 0;
+
 static void bk_run_buffer(char* buf, size_t len) {
   FILE* f = fmemopen(buf, len, "r");
 
@@ -1134,6 +1136,17 @@ static void bk_run_buffer(char* buf, size_t len) {
   bk_cur = bk_new_list();
   bk_sync();
   program();
+  if (ErrorFlg) {
+    if (!bk_repl_mode) {
+      ErrorStopBest(NwccGetErrorMsg());
+    } else {
+      NwccRecoverReport();
+      NwccResetErrors();
+    }
+    fclose(f);
+    RdFp = NULL;
+    return;
+  }
   bk_exec_root(bk_cur);
 
   fclose(f);
@@ -1184,8 +1197,6 @@ static char* bk_slurp(FILE* fp, size_t* out_len) {
   *out_len = len;
   return buf;
 }
-
-static int bk_repl_mode = 0;
 
 void BkMain(void) {
   bk_jmp_ok = 1;

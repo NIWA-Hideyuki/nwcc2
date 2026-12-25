@@ -90,7 +90,7 @@ g++ -o tiny-forth tiny-forth.o nwcclex.o tf_runtime.o
 
 tiny-forth の構文を EBNF で表す。語は空白類文字で区切られ、`( ... )` は任意の位置に置けるコメント。
 
-> 実装との対応: `tiny-forth.n` の EBNF 規則はこの通りですが、C の識別子にハイフンが使えないため、規則名は `word-definition` → `word_definition` のようにアンダースコアで書きます。各規則は `</ ... />` アクションで C コードを出力します（§6.1 / §6.4）。
+> 実装との対応: `tiny-forth.n` の EBNF 規則はこの通りですが、C の識別子にハイフンが使えないため、規則名は `word-definition` → `word_definition` のようにアンダースコアで書きます。各規則は `</ ... />` アクションで AST ノードを組み立てます（§6.1 / §6.4）。
 
 #### 3.0.1 プログラムとユニット
 
@@ -391,7 +391,7 @@ s" abc" type cr
 | `type` | `( str -- )` | 文字列を出力 |
 | `flush` | `( -- )` | 出力バッファをフラッシュ（`sleep` の前に呼ぶ） |
 | `key` | `( -- c )` | 標準入力から 1 文字読む |
-| `key?` | `( -- flag )` | 入力があれば 1 |
+| `key?` | `( -- flag )` | 常に 1 を返す (入力待ちはしない。非ブロック判定には `inkey` を使う) |
 | `inkey` | `( -- c )` | 非ブロックのキー入力。ASCII コード (0〜255)、キーがなければ -1 |
 
 ```
@@ -469,7 +469,7 @@ s" abc" type cr
 
 ```
 $ ./tiny-forth hello.4th
-hello, world
+ hello, world
 ```
 
 ### 5.2 階乗と数式

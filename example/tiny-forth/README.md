@@ -1,6 +1,6 @@
 # tiny-forth (nwcc2 example)
 
-`tiny-forth` is a small Forth-like language built with nwcc. The grammar in
+`tiny-forth` is a small Forth-like language built with nwcc2. The grammar in
 `tiny-forth.n` is plain EBNF; nwcc2 generates a recursive-descent parser from it,
 and the parser's actions build an execution tree (AST) that `tf_runtime.c`
 interprets. It runs as an **interpreter with a REPL** — the same style as the

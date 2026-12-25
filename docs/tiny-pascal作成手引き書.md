@@ -584,9 +584,9 @@ int main(void)
 
 役割:
 
-- `_bk_rnd()`: xorshift 系の疑似乱数で `[0,1)` の double を返す（Pascal の `rnd`）。
+- `_bk_rnd()`: SplitMix64 系の疑似乱数で `[0,1)` の double を返す（Pascal の `rnd`）。
 - `_bk_sleep(sec)`: `nanosleep` を使い、シグナルで中断された場合 (`EINTR`) は再試行する（`sleep`）。
-- `_bk_term_raw()` / `_bk_term_restore()` / `_bk_term_sigint()`: `inkey` のために端末を一時的に raw モード（`ICANON`, `ECHO` 解除、`VMIN=0`, `VTIME=0`）にし、`atexit` / SIGINT で復元する。
+- `_bk_term_raw()` / `_bk_term_restore()` / `_bk_term_sigint()`: `inkey` の初回呼び出しで端末を raw モード（`ICANON`, `ECHO` 解除、`VMIN=0`, `VTIME=0`）にし、実行中はそのまま維持して `atexit` / SIGINT で復元する。
 - `_bk_inkey()`: `select` で非ブロッキングに 1 文字読み、キーがあれば ASCII コード、なければ `-1.0` を返す。
 - `_bk_rng` は `main` の先頭で `time(NULL)` と混ぜて初期化される。
 

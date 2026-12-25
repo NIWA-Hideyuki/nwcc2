@@ -80,13 +80,13 @@ statement       = rem-statement
                 | assignment ;
 
 rem-statement   = "rem" { any-char } EOL ;
-end-statement   = "end" { any-char } EOL ;
+end-statement   = "end" ;   // ブロック内や "end if" は対象外
 clr-statement   = "clr" ;
 sleep-statement = "sleep" numeric-expression ;
 ```
 
 - `rem` は行末までをコメントとして読み飛ばす。
-- `end` はプログラム（またはブロック）の終端。トップレベルでは行末まで読み飛ばす。
+- `end` はトップレベルでは 1 つの文として消費されるだけで、実行を停止しません（`end` の後に続く文も実行されます）。`end if` は `if` の終端、ブロック内の `end` 単独は使用できません。
 - `clr` は画面消去 (ANSI `ESC [ 2 J` + `ESC [ H`) を出力する。
 - `sleep` は指定秒数だけ停止する。小数秒 (例: `sleep 0.25`) も可能。0 以下は即座に戻る。
 
@@ -190,7 +190,7 @@ inkey              = "inkey" [ "(" ")" ] ;
 - `and` は `term`、`or` は `simple-expression` のレベルで結合するため、`and` の方が優先順位が高い。
 - 単項 `+` / `-` と `not` は `factor` レベルで再帰的に適用される。
 - `primary` の `variable "(" ... ")"` は配列要素参照（複数次元可）。`variable` は数値変数でなければならない。
-- C への変換: `=` → `==`、`<>` → `!=`、`<` `>` `<=` `>=` はそのまま、`and` → `&&`、`or` → `||`、`not` → `!`。
+- 比較は 1（真）/ 0（偽）を返し、`and` / `or` / `not` は 0 以外を真として評価します。
 - `rnd` と `inkey` は 0 引数関数で、空の括弧 (`rnd()` / `inkey()`) を付けても同じです。
 - `inkey` は非ブロックのキー読み取りです。押されていれば ASCII コード (0〜255)、押されていなければ `-1` を返します。
 
@@ -215,7 +215,7 @@ string-factor     = string-literal
 Suffix bas;
 Syntax Main;
 Main = </ BkMain(); /> ;          /* ランタイムが REPL/ファイルのループを駆動 */
-program = { statement } ;
+program = { statement } Eof ;
 ```
 
 | この文書の規則 | `tiny-basic.n` の規則 / `basic_runtime.c` の関数 |

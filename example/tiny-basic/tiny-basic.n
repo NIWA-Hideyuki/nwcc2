@@ -21,7 +21,7 @@ Main = </ BkMain(); /> ;
 
 /* ===== プログラムと文 ===== */
 
-program = { statement } ;
+program = { statement } Eof ;
 
 statement = rem_stmt
           | end_stmt
