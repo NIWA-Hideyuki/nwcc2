@@ -1,5 +1,7 @@
 # Tiny Scheme interpreter (nwcc2 example)
 
+English version: [README.en.md](README.en.md)
+
 This directory contains a small Scheme interpreter built with nwcc2.
 
 ## Build
