@@ -348,7 +348,20 @@ static void ts_reset_buf(char** buf, size_t* len, size_t* cap) {
   (void)cap;
 }
 
+/* GC が保守的にスタックを走査するときの上端 (TsMain のフレーム基準) */
+void ts_parser_gc_scan(void (*visit)(void*)) {
+  if (!visit) return;
+  visit(ts_built);
+  visit(ts_result);
+  for (int i = 0; i < ts_ftop && i < (int)(sizeof(ts_frames)/sizeof(ts_frames[0])); i++) {
+    visit(ts_frames[i].head);
+    visit(ts_frames[i].tail);
+    visit(ts_frames[i].dot);
+  }
+}
+
 void TsMain(void) {
+  ts_gc_set_stack_bottom(__builtin_frame_address(0));
   init_constants();
   ts_out = stdout;
   ts_throwing = 1;

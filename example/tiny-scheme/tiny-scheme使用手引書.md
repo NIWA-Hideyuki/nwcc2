@@ -139,6 +139,8 @@ make
 
 `gc`, `gcverbose`, `tracing`, `new-segment`
 
+`(gc)` は mark-sweep ガベージコレクションを明示的に実行します。Val と Env は自動的にも割り当て量に応じて回収されます。`gcverbose` / `tracing` / `new-segment` は互換用のスタブです。
+
 ## 6. 使用例
 
 ### 6.1 階乗
@@ -184,7 +186,7 @@ make
 - `delay`/`force` は簡易実装です。
 - 文字列ポートはスタブです。
 - マクロ（`define-macro` / `define-syntax`）はサポートされません。
-- 並行処理・末尾呼び出し最適化は保証されません。
+- 並行処理はサポートされません。末尾呼び出しは最適化されます。Val と Env は mark-sweep GC で管理され、割り当て量に応じて自動的に回収されます（明示的に回収するには `(gc)`）。
 
 ## 8. 配布物
 
@@ -193,5 +195,5 @@ make
 - `ts_parser.c` / `ts_parser.h`: トークンマッチャと AST 構築アクション
 - `nwcclex.c`, `nwcc.h`, `nwcclex.h`, `nwcc_rt.h`: nwcc2 生成ランタイム / 再利用ヘッダ
 - `Makefile`: ビルドとテスト
-- `hello.scm`, `testall.scm`, `feats.scm`, `inkey.scm`: サンプル / テスト
+- `hello.scm`, `testall.scm`, `feats.scm`, `inkey.scm`, `tco.scm`, `gc.scm`: サンプル / テスト
 - `games/`: ゲームと `shooter.md`

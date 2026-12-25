@@ -30,3 +30,5 @@ test: tiny-scheme
 	./tiny-scheme hello.scm
 	./tiny-scheme feats.scm
 	./tiny-scheme inkey.scm
+	./tiny-scheme tco.scm
+	./tiny-scheme gc.scm

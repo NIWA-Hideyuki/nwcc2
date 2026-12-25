@@ -53,3 +53,12 @@ make -C games test      # 4 本の出力チェック
 - `ts_parser.c` contains the token matchers and AST-building actions that
   bridge `RdFp` to the generated rules; `ts_runtime.c` keeps the evaluator
   and builtins.
+- Tail calls in evaluator tail positions (`if` branches, last expression of
+  `begin`/`let`/`let*`/`letrec`/`cond`/`case`/`when`/`unless`, `and`/`or`,
+  `do` results, `apply`/`eval`/`force`, and closure calls) are evaluated
+  iteratively without growing the C stack.
+- `Val` and `Env` objects are managed by a conservative mark-sweep garbage
+  collector with automatic collection during evaluation; `(gc)` runs a full
+  collection explicitly. Cyclic structures and closure environments are
+  reclaimed. `gcverbose`, `tracing`, and `new-segment` remain compatibility
+  stubs.

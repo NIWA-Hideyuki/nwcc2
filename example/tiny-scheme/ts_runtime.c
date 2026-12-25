@@ -56,9 +56,280 @@ Val* VTRUE = NULL;
 Val* VFALSE = NULL;
 Val* VVOID = NULL;
 Env* ts_global_env = NULL;
+static Val* ts_current_input = NULL;
+static Val* ts_current_output = NULL;
+
+/* ------------------------------------------------------------------
+ * 保守的 mark-sweep GC
+ *
+ * Val と Env をすべて GC 管理のヒープオブジェクトにし、ルート
+ * (グローバル、定数、パーサの構築中フレーム) と C スタックを走査して
+ * 到達可能なものをマークする。値と環境の循環も回収できる。
+ * ------------------------------------------------------------------ */
+#define GC_KIND_VAL 1
+#define GC_KIND_ENV 2
+#define GC_OBJ_LIMIT 50000u
+#define GC_BYTE_LIMIT (16u * 1024u * 1024u)
+
+typedef struct GcHeader {
+  struct GcHeader* next;
+  unsigned char kind;
+  unsigned char mark;
+} GcHeader;
+
+static GcHeader* gc_all = NULL;
+static void** gc_table = NULL;
+static size_t gc_table_cap = 0;
+static size_t gc_table_count = 0;
+static size_t gc_objects_since_gc = 0;
+static size_t gc_bytes_since_gc = 0;
+static int gc_initialized = 0;
+static int gc_collecting = 0;
+static uintptr_t ts_stack_bottom = 0;
+
+static void** gc_mark_stack = NULL;
+static size_t gc_mark_top = 0;
+static size_t gc_mark_cap = 0;
+
+static size_t gc_ptr_hash(void* p) {
+  uintptr_t x = (uintptr_t)p;
+  x ^= x >> 33;
+  x *= (uintptr_t)0xff51afd7ed558ccdULL;
+  x ^= x >> 33;
+  return (size_t)x;
+}
+
+static void gc_table_grow(void) {
+  size_t newcap = gc_table_cap ? gc_table_cap * 2 : 4096;
+  void** nt = (void**)calloc(newcap, sizeof(void*));
+  if (!nt) { fprintf(stderr, "out of memory\n"); exit(1); }
+  for (size_t i = 0; i < gc_table_cap; i++) {
+    void* k = gc_table ? gc_table[i] : NULL;
+    if (!k) continue;
+    size_t j = gc_ptr_hash(k) & (newcap - 1);
+    while (nt[j]) j = (j + 1) & (newcap - 1);
+    nt[j] = k;
+  }
+  free(gc_table);
+  gc_table = nt;
+  gc_table_cap = newcap;
+}
+
+static int gc_table_contains(void* p) {
+  if (!gc_table_cap) return 0;
+  size_t mask = gc_table_cap - 1;
+  size_t j = gc_ptr_hash(p) & mask;
+  while (gc_table[j]) {
+    if (gc_table[j] == p) return 1;
+    j = (j + 1) & mask;
+  }
+  return 0;
+}
+
+static void gc_table_add(void* p) {
+  if (!gc_table_cap) gc_table_grow();
+  if ((gc_table_count + 1) * 2 >= gc_table_cap) gc_table_grow();
+  size_t mask = gc_table_cap - 1;
+  size_t j = gc_ptr_hash(p) & mask;
+  while (gc_table[j] && gc_table[j] != p) j = (j + 1) & mask;
+  if (!gc_table[j]) { gc_table[j] = p; gc_table_count++; }
+}
+
+static void ts_gc_ensure_init(void) {
+  if (gc_initialized) return;
+  gc_all = NULL;
+  gc_table = NULL;
+  gc_table_cap = 0;
+  gc_table_count = 0;
+  gc_objects_since_gc = 0;
+  gc_bytes_since_gc = 0;
+  gc_collecting = 0;
+  gc_mark_stack = NULL;
+  gc_mark_top = 0;
+  gc_mark_cap = 0;
+  gc_table_grow();
+  gc_initialized = 1;
+  if (!ts_stack_bottom) {
+    volatile char a;
+    ts_stack_bottom = (uintptr_t)&a;
+  }
+}
+
+void ts_gc_set_stack_bottom(void* addr) {
+  ts_gc_ensure_init();
+  ts_stack_bottom = (uintptr_t)addr;
+}
+
+static void gc_charge(size_t n) { gc_bytes_since_gc += n; }
+
+static void gc_mark_push(void* p) {
+  if (gc_mark_top == gc_mark_cap) {
+    size_t nc = gc_mark_cap ? gc_mark_cap * 2 : 1024;
+    void** ns = (void**)realloc(gc_mark_stack, nc * sizeof(void*));
+    if (!ns) { fprintf(stderr, "out of memory\n"); exit(1); }
+    gc_mark_stack = ns;
+    gc_mark_cap = nc;
+  }
+  gc_mark_stack[gc_mark_top++] = p;
+}
+
+static void gc_visit(void* p) {
+  if (!p) return;
+  if (!gc_table_contains(p)) return;
+  GcHeader* h = (GcHeader*)((char*)p - sizeof(GcHeader));
+  if (h->mark) return;
+  h->mark = 1;
+  gc_mark_push(p);
+}
+
+static void gc_mark_children(void* p) {
+  GcHeader* h = (GcHeader*)((char*)p - sizeof(GcHeader));
+  if (h->kind == GC_KIND_ENV) {
+    Env* e = (Env*)p;
+    gc_visit(e->parent);
+    for (int i = 0; i < e->n; i++) gc_visit(e->vals[i]);
+    return;
+  }
+  Val* v = (Val*)p;
+  switch (v->type) {
+    case V_PAIR:
+      gc_visit(v->u.p.car);
+      gc_visit(v->u.p.cdr);
+      break;
+    case V_VEC:
+      if (v->u.v.items) {
+        for (int i = 0; i < v->u.v.len; i++) gc_visit(v->u.v.items[i]);
+      }
+      break;
+    case V_PROC:
+      if (!v->u.proc.is_prim) {
+        gc_visit(v->u.proc.params);
+        gc_visit(v->u.proc.body);
+        gc_visit(v->u.proc.env);
+      }
+      break;
+    default:
+      break;
+  }
+}
+
+static void ts_gc_collect(void) {
+  if (!gc_initialized || gc_collecting) return;
+  gc_collecting = 1;
+
+  for (GcHeader* h = gc_all; h; h = h->next) h->mark = 0;
+
+  /* グローバルルート */
+  gc_visit(VNIL);
+  gc_visit(VTRUE);
+  gc_visit(VFALSE);
+  gc_visit(VVOID);
+  gc_visit(ts_global_env);
+  gc_visit(ts_current_input);
+  gc_visit(ts_current_output);
+  ts_parser_gc_scan(gc_visit);
+
+  /* 保存レジスタ */
+  jmp_buf regs;
+  memset(&regs, 0, sizeof(regs));
+  if (setjmp(regs) == 0) {
+    uintptr_t* rp = (uintptr_t*)&regs;
+    size_t rn = sizeof(regs) / sizeof(uintptr_t);
+    for (size_t i = 0; i < rn; i++) gc_visit((void*)rp[i]);
+  }
+
+  /* C スタック (スタックは下方向に伸びる環境を想定し、上下を揃えて走査) */
+  volatile char anchor;
+  uintptr_t a = (uintptr_t)&anchor;
+  uintptr_t b = ts_stack_bottom;
+  if (b) {
+    if (a > b) { uintptr_t t = a; a = b; b = t; }
+    a &= ~(uintptr_t)(sizeof(uintptr_t) - 1);
+    for (uintptr_t p = a; p < b; p += sizeof(uintptr_t)) {
+      uintptr_t w = *(uintptr_t*)p;
+      gc_visit((void*)w);
+    }
+  }
+
+  while (gc_mark_top > 0) {
+    void* p = gc_mark_stack[--gc_mark_top];
+    gc_mark_children(p);
+  }
+
+  /* スイープ */
+  GcHeader** link = &gc_all;
+  while (*link) {
+    GcHeader* h = *link;
+    if (h->mark) {
+      h->mark = 0;
+      link = &h->next;
+      continue;
+    }
+    *link = h->next;
+    void* p = (char*)h + sizeof(GcHeader);
+    if (h->kind == GC_KIND_ENV) {
+      Env* e = (Env*)p;
+      for (int i = 0; i < e->n; i++) free(e->names[i]);
+      free(e->names);
+      free(e->vals);
+    } else {
+      Val* v = (Val*)p;
+      switch (v->type) {
+        case V_SYM:
+        case V_STR:
+          free(v->u.s);
+          break;
+        case V_VEC:
+          free(v->u.v.items);
+          break;
+        case V_PROC:
+          if (v->u.proc.is_prim) free(v->u.proc.name);
+          break;
+        default:
+          break;
+      }
+    }
+    free(h);
+  }
+
+  /* ハッシュ表を生存オブジェクトだけで再構築 */
+  if (gc_table_cap) memset(gc_table, 0, gc_table_cap * sizeof(void*));
+  gc_table_count = 0;
+  for (GcHeader* h = gc_all; h; h = h->next) {
+    void* p = (char*)h + sizeof(GcHeader);
+    gc_table_add(p);
+  }
+
+  free(gc_mark_stack);
+  gc_mark_stack = NULL;
+  gc_mark_top = 0;
+  gc_mark_cap = 0;
+  gc_objects_since_gc = 0;
+  gc_bytes_since_gc = 0;
+  gc_collecting = 0;
+}
+
+static void* gc_alloc(size_t size, int kind) {
+  ts_gc_ensure_init();
+  if (!gc_collecting &&
+      (gc_objects_since_gc >= GC_OBJ_LIMIT || gc_bytes_since_gc >= GC_BYTE_LIMIT)) {
+    ts_gc_collect();
+  }
+  GcHeader* h = (GcHeader*)malloc(sizeof(GcHeader) + size);
+  if (!h) { fprintf(stderr, "out of memory\n"); exit(1); }
+  h->next = gc_all;
+  gc_all = h;
+  h->kind = (unsigned char)kind;
+  h->mark = 0;
+  void* p = (char*)h + sizeof(GcHeader);
+  gc_table_add(p);
+  gc_objects_since_gc++;
+  gc_bytes_since_gc += size + sizeof(GcHeader);
+  return p;
+}
 
 static Val* mkval(VType t) {
-  Val* v = (Val*)malloc(sizeof(Val));
+  Val* v = (Val*)gc_alloc(sizeof(Val), GC_KIND_VAL);
   memset(v, 0, sizeof(Val));
   v->type = t;
   return v;
@@ -66,19 +337,46 @@ static Val* mkval(VType t) {
 
 Val* mknum(double n) { Val* v = mkval(V_NUM); v->u.n = n; return v; }
 static Val* mkbool(int b) { return b ? VTRUE : VFALSE; }
-Val* mkstr(const char* s) { Val* v = mkval(V_STR); v->u.s = (char*)strdup(s); return v; }
-Val* mksym(const char* s) { Val* v = mkval(V_SYM); v->u.s = (char*)strdup(s); return v; }
+Val* mkstr(const char* s) {
+  char* copy = (char*)strdup(s);
+  Val* v = mkval(V_STR);
+  v->u.s = copy;
+  gc_charge(strlen(copy) + 1);
+  return v;
+}
+Val* mksym(const char* s) {
+  char* copy = (char*)strdup(s);
+  Val* v = mkval(V_SYM);
+  v->u.s = copy;
+  gc_charge(strlen(copy) + 1);
+  return v;
+}
 Val* mkchar(int c) { Val* v = mkval(V_CHAR); v->u.ch = c; return v; }
 Val* mkpair(Val* a, Val* b) { Val* v = mkval(V_PAIR); v->u.p.car = a; v->u.p.cdr = b; return v; }
-Val* mkvec(int n) { Val* v = mkval(V_VEC); v->u.v.len = n; v->u.v.items = (Val**)calloc(n?n:1, sizeof(Val*)); for (int i=0;i<n;i++) v->u.v.items[i]=VNIL; return v; }
-static Val* mkproc_prim(Val* (*fn)(Val*,Env*), const char* name) { Val* v=mkval(V_PROC); v->u.proc.is_prim=1; v->u.proc.prim=fn; v->u.proc.name=(char*)strdup(name); return v; }
+Val* mkvec(int n) {
+  Val* v = mkval(V_VEC);
+  v->u.v.len = n;
+  v->u.v.items = (Val**)calloc(n ? n : 1, sizeof(Val*));
+  gc_charge((size_t)(n ? n : 1) * sizeof(Val*));
+  for (int i = 0; i < n; i++) v->u.v.items[i] = VNIL;
+  return v;
+}
+static Val* mkproc_prim(Val* (*fn)(Val*,Env*), const char* name) {
+  char* copy = (char*)strdup(name);
+  Val* v = mkval(V_PROC);
+  v->u.proc.is_prim = 1;
+  v->u.proc.prim = fn;
+  v->u.proc.name = copy;
+  gc_charge(strlen(copy) + 1);
+  return v;
+}
 static Val* mkproc_closure(Val* params, Val* body, Env* env) { Val* v=mkval(V_PROC); v->u.proc.is_prim=0; v->u.proc.params=params; v->u.proc.body=body; v->u.proc.env=env; return v; }
 
 int is_nil(Val* v){ return v==VNIL || v==NULL; }
 static int is_true(Val* v){ return !(v==VFALSE || v==VNIL || v==NULL); }
 
 Env* make_env(Env* parent) {
-  Env* e = (Env*)malloc(sizeof(Env));
+  Env* e = (Env*)gc_alloc(sizeof(Env), GC_KIND_ENV);
   e->names=NULL; e->vals=NULL; e->n=0; e->cap=0; e->parent=parent;
   return e;
 }
@@ -88,10 +386,13 @@ static void env_add(Env* e, const char* name, Val* val) {
     e->names = (char**)realloc(e->names, nc*sizeof(char*));
     e->vals = (Val**)realloc(e->vals, nc*sizeof(Val*));
     e->cap = nc;
+    gc_charge((size_t)nc * (sizeof(char*) + sizeof(Val*)));
   }
-  e->names[e->n] = (char*)strdup(name);
+  char* copy = (char*)strdup(name);
+  e->names[e->n] = copy;
   e->vals[e->n] = val;
   e->n++;
+  gc_charge(strlen(copy) + 1);
 }
 static Val* env_lookup(Env* e, const char* name) {
   for (Env* cur=e; cur; cur=cur->parent) {
@@ -420,10 +721,27 @@ static Val* read_expr(void) {
 Val* ts_eval(Val* expr, Env* env);
 static Val* ts_apply(Val* proc, Val* args, Env* env);
 static Val* qq_eval(Val* x, int depth, Env* env);
+static Val* prim_apply(Val* args, Env* env);
+static Val* prim_eval(Val* args, Env* env);
+static Val* prim_force(Val* args, Env* env);
+static Val* apply_build_arglist(Val* rest, Env* env);
 
 static Val* eval_list(Val* lst, Env* env) {
   if (is_nil(lst)) return VNIL;
   return mkpair(ts_eval(lst->u.p.car, env), eval_list(lst->u.p.cdr, env));
+}
+
+/* Evaluate every expression in list except the last, and return the last
+   expression through *out so the caller can continue it in tail position.
+   Returns 0 when the list is empty. */
+static int ts_eval_seq_tail(Val* list, Env* env, Val** out) {
+  if (!list || list->type != V_PAIR) return 0;
+  while (list->type == V_PAIR && list->u.p.cdr && list->u.p.cdr->type == V_PAIR) {
+    ts_eval(list->u.p.car, env);
+    list = list->u.p.cdr;
+  }
+  if (list && list->type == V_PAIR) { *out = list->u.p.car; return 1; }
+  return 0;
 }
 
 static void bind_params(Env* env, Val* params, Val* args) {
@@ -457,420 +775,470 @@ static void bind_params(Env* env, Val* params, Val* args) {
   }
 }
 
-Val* ts_eval(Val* expr, Env* env) {
-  if (!expr) return VVOID;
-  if (expr->type == V_NIL || expr->type == V_BOOL || expr->type == V_NUM ||
-      expr->type == V_STR || expr->type == V_CHAR || expr->type == V_VEC || expr->type == V_EOF ||
-      expr->type == V_PROC || expr->type == V_PORT) {
-    return expr;
-  }
-  if (expr->type == V_SYM) {
-    Val* v = env_lookup(env, expr->u.s);
-    if (!v) { ts_error("unbound variable: %s", expr->u.s); return VVOID; }
-    return v;
-  }
-  if (expr->type != V_PAIR) {
-    ts_error("cannot evaluate object");
-    return VVOID;
-  }
-  Val* op = expr->u.p.car;
-  Val* args = expr->u.p.cdr;
+/* Preserve the original `or` behavior: when all expressions were false,
+   the old evaluator returned #f instead of a final nil value. */
+static Val* ts_eval_ret(Val* v, int normalize_false) {
+  if (normalize_false && (v == VNIL || v == NULL)) return VFALSE;
+  return v;
+}
 
-  /* special forms */
-  if (op->type == V_SYM) {
-    const char* name = op->u.s;
-    if (strcmp(name, "quote") == 0) {
-      if (is_nil(args) || args->type != V_PAIR) ts_error("quote: bad syntax");
-      return args->u.p.car;
-    }
-    if (strcmp(name, "quasiquote") == 0) {
-      if (is_nil(args) || args->type != V_PAIR) ts_error("quasiquote: bad syntax");
-      return qq_eval(args->u.p.car, 1, env);
-    }
-    if (strcmp(name, "unquote") == 0) {
-      if (is_nil(args) || args->type != V_PAIR) ts_error("unquote: bad syntax");
-      return ts_eval(args->u.p.car, env);
-    }
-    if (strcmp(name, "unquote-splicing") == 0) {
-      if (is_nil(args) || args->type != V_PAIR) ts_error("unquote-splicing: bad syntax");
-      return ts_eval(args->u.p.car, env);
-    }
-    if (strcmp(name, "if") == 0) {
-      /* (if test then [else]) */
-      if (is_nil(args) || args->type != V_PAIR) ts_error("if: bad syntax");
-      Val* test = ts_eval(args->u.p.car, env);
-      Val* rest = args->u.p.cdr;
-      if (is_true(test)) {
-        if (is_nil(rest) || rest->type != V_PAIR) ts_error("if: missing consequent");
-        return ts_eval(rest->u.p.car, env);
-      } else {
-        /* else */
-        if (is_nil(rest) || rest->type != V_PAIR) ts_error("if: missing consequent");
-        Val* elsepart = rest->u.p.cdr;
-        if (is_nil(elsepart)) return VVOID; /* no else? return void? scheme unspecified; void */
-        if (elsepart->type != V_PAIR) ts_error("if: bad else");
-        return ts_eval(elsepart->u.p.car, env);
+Val* ts_eval(Val* expr, Env* env) {
+  Val* proc = NULL;
+  Val* aargs = VNIL;
+  int do_apply = 0;
+  int normalize_false = 0;
+
+  for (;;) {
+    /* Tail-call state: apply proc to already evaluated aargs and continue
+       evaluating the closure body in this same C frame. */
+    if (do_apply) {
+      do_apply = 0;
+      if (!proc || proc->type != V_PROC) {
+        ts_error("not a procedure");
+        return ts_eval_ret(VVOID, normalize_false);
       }
+      if (proc->u.proc.is_prim) {
+        if (proc->u.proc.prim == prim_apply) {
+          if (!aargs || aargs->type != V_PAIR) return ts_eval_ret(prim_apply(aargs, env), normalize_false);
+          Val* target = ts_eval(aargs->u.p.car, env);
+          Val* arglist = apply_build_arglist(aargs->u.p.cdr, env);
+          proc = target;
+          aargs = arglist;
+          do_apply = 1;
+          continue;
+        }
+        if (proc->u.proc.prim == prim_eval) {
+          if (aargs && aargs->type == V_PAIR) {
+            expr = aargs->u.p.car;
+            continue;
+          }
+          return ts_eval_ret(prim_eval(aargs, env), normalize_false);
+        }
+        if (proc->u.proc.prim == prim_force) {
+          if (aargs && aargs->type == V_PAIR) {
+            Val* p = aargs->u.p.car;
+            if (p && p->type == V_PROC) {
+              proc = p;
+              aargs = VNIL;
+              do_apply = 1;
+              continue;
+            }
+            return ts_eval_ret(p, normalize_false);
+          }
+          return ts_eval_ret(prim_force(aargs, env), normalize_false);
+        }
+        return ts_eval_ret(proc->u.proc.prim(aargs, env), normalize_false);
+      }
+      Env* newenv = make_env(proc->u.proc.env);
+      bind_params(newenv, proc->u.proc.params, aargs);
+      expr = proc->u.proc.body;
+      env = newenv;
+      continue;
     }
-    if (strcmp(name, "define") == 0) {
-      if (is_nil(args) || args->type != V_PAIR) ts_error("define: bad syntax");
-      Val* target = args->u.p.car;
-      Val* rest = args->u.p.cdr;
-      if (target->type == V_SYM) {
-        if (is_nil(rest) || rest->type != V_PAIR) ts_error("define: missing value");
+
+    if (!expr) return ts_eval_ret(VVOID, normalize_false);
+    if (expr->type == V_NIL || expr->type == V_BOOL || expr->type == V_NUM ||
+        expr->type == V_STR || expr->type == V_CHAR || expr->type == V_VEC || expr->type == V_EOF ||
+        expr->type == V_PROC || expr->type == V_PORT) {
+      return ts_eval_ret(expr, normalize_false);
+    }
+    if (expr->type == V_SYM) {
+      Val* v = env_lookup(env, expr->u.s);
+      if (!v) { ts_error("unbound variable: %s", expr->u.s); return ts_eval_ret(VVOID, normalize_false); }
+      return ts_eval_ret(v, normalize_false);
+    }
+    if (expr->type != V_PAIR) {
+      ts_error("cannot evaluate object");
+      return ts_eval_ret(VVOID, normalize_false);
+    }
+    Val* op = expr->u.p.car;
+    Val* args = expr->u.p.cdr;
+
+    /* special forms */
+    if (op->type == V_SYM) {
+      const char* name = op->u.s;
+      if (strcmp(name, "quote") == 0) {
+        if (is_nil(args) || args->type != V_PAIR) ts_error("quote: bad syntax");
+        return ts_eval_ret(args->u.p.car, normalize_false);
+      }
+      if (strcmp(name, "quasiquote") == 0) {
+        if (is_nil(args) || args->type != V_PAIR) ts_error("quasiquote: bad syntax");
+        return ts_eval_ret(qq_eval(args->u.p.car, 1, env), normalize_false);
+      }
+      if (strcmp(name, "unquote") == 0) {
+        if (is_nil(args) || args->type != V_PAIR) ts_error("unquote: bad syntax");
+        expr = args->u.p.car;
+        continue;
+      }
+      if (strcmp(name, "unquote-splicing") == 0) {
+        if (is_nil(args) || args->type != V_PAIR) ts_error("unquote-splicing: bad syntax");
+        expr = args->u.p.car;
+        continue;
+      }
+      if (strcmp(name, "if") == 0) {
+        /* (if test then [else]) */
+        if (is_nil(args) || args->type != V_PAIR) ts_error("if: bad syntax");
+        Val* test = ts_eval(args->u.p.car, env);
+        Val* rest = args->u.p.cdr;
+        if (is_true(test)) {
+          if (is_nil(rest) || rest->type != V_PAIR) ts_error("if: missing consequent");
+          expr = rest->u.p.car;
+          continue;
+        } else {
+          /* else */
+          if (is_nil(rest) || rest->type != V_PAIR) ts_error("if: missing consequent");
+          Val* elsepart = rest->u.p.cdr;
+          if (is_nil(elsepart)) return ts_eval_ret(VVOID, normalize_false); /* no else? return void? scheme unspecified; void */
+          if (elsepart->type != V_PAIR) ts_error("if: bad else");
+          expr = elsepart->u.p.car;
+          continue;
+        }
+      }
+      if (strcmp(name, "define") == 0) {
+        if (is_nil(args) || args->type != V_PAIR) ts_error("define: bad syntax");
+        Val* target = args->u.p.car;
+        Val* rest = args->u.p.cdr;
+        if (target->type == V_SYM) {
+          if (is_nil(rest) || rest->type != V_PAIR) ts_error("define: missing value");
+          Val* val = ts_eval(rest->u.p.car, env);
+          if (!env_set(env, target->u.s, val)) {
+            /* define in current env top frame? env is current; add to first frame */
+            /* We need add to env's own frame. make_env? We'll add binding to env directly. */
+            env_add(env, target->u.s, val);
+          }
+          return ts_eval_ret(VVOID, normalize_false);
+        } else if (target->type == V_PAIR) {
+          /* (define (f params...) body...) */
+          char* fname = target->u.p.car->u.s;
+          Val* params = target->u.p.cdr;
+          /* body is rest */
+          Val* body;
+          if (is_nil(rest)) body = VVOID;
+          else if (rest->u.p.cdr && rest->u.p.cdr->type == V_PAIR) body = mkpair(mksym("begin"), rest);
+          else body = rest->u.p.car;
+          Val* closure = mkproc_closure(params, body, env);
+          if (!env_set(env, fname, closure)) {
+            env_add(env, fname, closure);
+          }
+          return ts_eval_ret(VVOID, normalize_false);
+        } else {
+          ts_error("define: bad target");
+          return ts_eval_ret(VVOID, normalize_false);
+        }
+      }
+      if (strcmp(name, "set!") == 0) {
+        if (is_nil(args) || args->type != V_PAIR) ts_error("set!: bad syntax");
+        Val* var = args->u.p.car;
+        if (var->type != V_SYM) ts_error("set!: variable expected");
+        Val* rest = args->u.p.cdr;
+        if (is_nil(rest) || rest->type != V_PAIR) ts_error("set!: missing value");
         Val* val = ts_eval(rest->u.p.car, env);
-        if (!env_set(env, target->u.s, val)) {
-          /* define in current env top frame? env is current; add to first frame */
-          /* We need add to env's own frame. make_env? We'll add binding to env directly. */
-          env_add(env, target->u.s, val);
+        if (!env_set(env, var->u.s, val)) {
+          ts_error("set!: unbound variable %s", var->u.s);
         }
-        return VVOID;
-      } else if (target->type == V_PAIR) {
-        /* (define (f params...) body...) */
-        char* fname = target->u.p.car->u.s;
-        Val* params = target->u.p.cdr;
-        /* body is rest */
+        return ts_eval_ret(VVOID, normalize_false);
+      }
+      if (strcmp(name, "lambda") == 0) {
+        if (is_nil(args) || args->type != V_PAIR) ts_error("lambda: bad syntax");
+        Val* params = args->u.p.car;
+        Val* bodyrest = args->u.p.cdr;
         Val* body;
-        if (is_nil(rest)) body = VVOID;
-        else if (rest->u.p.cdr && rest->u.p.cdr->type == V_PAIR) body = mkpair(mksym("begin"), rest);
-        else body = rest->u.p.car;
-        Val* closure = mkproc_closure(params, body, env);
-        if (!env_set(env, fname, closure)) {
-          env_add(env, fname, closure);
-        }
-        return VVOID;
-      } else {
-        ts_error("define: bad target");
-        return VVOID;
+        if (is_nil(bodyrest)) body = VVOID;
+        else if (bodyrest->u.p.cdr && bodyrest->u.p.cdr->type == V_PAIR) body = mkpair(mksym("begin"), bodyrest);
+        else body = bodyrest->u.p.car;
+        return ts_eval_ret(mkproc_closure(params, body, env), normalize_false);
       }
-    }
-    if (strcmp(name, "set!") == 0) {
-      if (is_nil(args) || args->type != V_PAIR) ts_error("set!: bad syntax");
-      Val* var = args->u.p.car;
-      if (var->type != V_SYM) ts_error("set!: variable expected");
-      Val* rest = args->u.p.cdr;
-      if (is_nil(rest) || rest->type != V_PAIR) ts_error("set!: missing value");
-      Val* val = ts_eval(rest->u.p.car, env);
-      if (!env_set(env, var->u.s, val)) {
-        ts_error("set!: unbound variable %s", var->u.s);
+      if (strcmp(name, "begin") == 0) {
+        if (ts_eval_seq_tail(args, env, &expr)) continue;
+        return ts_eval_ret(VVOID, normalize_false);
       }
-      return VVOID;
-    }
-    if (strcmp(name, "lambda") == 0) {
-      if (is_nil(args) || args->type != V_PAIR) ts_error("lambda: bad syntax");
-      Val* params = args->u.p.car;
-      Val* bodyrest = args->u.p.cdr;
-      Val* body;
-      if (is_nil(bodyrest)) body = VVOID;
-      else if (bodyrest->u.p.cdr && bodyrest->u.p.cdr->type == V_PAIR) body = mkpair(mksym("begin"), bodyrest);
-      else body = bodyrest->u.p.car;
-      return mkproc_closure(params, body, env);
-    }
-    if (strcmp(name, "begin") == 0) {
-      Val* cur = args;
-      Val* result = VVOID;
-      while (cur && cur->type == V_PAIR) {
-        result = ts_eval(cur->u.p.car, env);
-        cur = cur->u.p.cdr;
-      }
-      return result;
-    }
-    if (strcmp(name, "let") == 0) {
-      /* (let ((v e) ...) body...) or (let name ((v e)...) body...) */
-      if (is_nil(args) || args->type != V_PAIR) ts_error("let: bad syntax");
-      Val* bindings = args->u.p.car;
-      Val* body = args->u.p.cdr;
-      /* named let? */
-      if (bindings->type == V_SYM) {
-        /* named let: (let name bindings body...) */
-        char* lname = bindings->u.s;
-        Val* bnds = args->u.p.cdr->u.p.car;
-        Val* bdy = args->u.p.cdr->u.p.cdr;
-        /* create closure recursively */
-        /* Build lambda params from bnds */
-        Val* params = VNIL;
-        /* reverse build */
-        /* collect var names */
-        /* We'll construct params list */
-        /* simple: iterate bnds */
-        Val* cur = bnds;
-        Val* paramlist = VNIL;
-        /* build in order using cons then reverse? We'll just append by recursion */
-        /* Use temporary array */
-        /* easier: params = list of vars */
-        /* build reversed then reverse */
-        Val* rev = VNIL;
-        for (Val* t=bnds; t && t->type==V_PAIR; t=t->u.p.cdr) {
-          Val* b = t->u.p.car;
-          rev = mkpair(b->u.p.car, rev);
+      if (strcmp(name, "let") == 0) {
+        /* (let ((v e) ...) body...) or (let name ((v e)...) body...) */
+        if (is_nil(args) || args->type != V_PAIR) ts_error("let: bad syntax");
+        Val* bindings = args->u.p.car;
+        Val* body = args->u.p.cdr;
+        /* named let? */
+        if (bindings->type == V_SYM) {
+          /* named let: (let name bindings body...) */
+          char* lname = bindings->u.s;
+          Val* bnds = args->u.p.cdr->u.p.car;
+          Val* bdy = args->u.p.cdr->u.p.cdr;
+          /* create closure recursively */
+          /* Build lambda params from bnds */
+          /* collect var names */
+          /* build reversed then reverse */
+          Val* rev = VNIL;
+          for (Val* t=bnds; t && t->type==V_PAIR; t=t->u.p.cdr) {
+            Val* b = t->u.p.car;
+            rev = mkpair(b->u.p.car, rev);
+          }
+          /* reverse rev */
+          Val* params = VNIL;
+          for (Val* t=rev; t && t->type==V_PAIR; t=t->u.p.cdr) {
+            params = mkpair(t->u.p.car, params);
+          }
+          Val* bodyexpr;
+          if (is_nil(bdy)) bodyexpr = VVOID;
+          else if (bdy->u.p.cdr && bdy->u.p.cdr->type == V_PAIR) bodyexpr = mkpair(mksym("begin"), bdy);
+          else bodyexpr = bdy->u.p.car;
+          Val* closure = mkproc_closure(params, bodyexpr, env);
+          env_add(env, lname, closure);
+          /* now evaluate bindings and call */
+          /* create new env */
+          Env* newenv = make_env(env);
+          for (Val* t=bnds; t && t->type==V_PAIR; t=t->u.p.cdr) {
+            Val* b = t->u.p.car;
+            char* vname = b->u.p.car->u.s;
+            Val* val = ts_eval(b->u.p.cdr->u.p.car, env);
+            env_add(newenv, vname, val);
+          }
+          /* evaluate body in newenv; last expression is in tail position */
+          if (ts_eval_seq_tail(bdy, newenv, &expr)) { env = newenv; continue; }
+          return ts_eval_ret(VVOID, normalize_false);
         }
-        /* reverse rev */
-        Val* pr = VNIL;
-        for (Val* t=rev; t && t->type==V_PAIR; t=t->u.p.cdr) {
-          pr = mkpair(t->u.p.car, pr);
-        }
-        params = pr;
-        Val* bodyexpr;
-        if (is_nil(bdy)) bodyexpr = VVOID;
-        else if (bdy->u.p.cdr && bdy->u.p.cdr->type == V_PAIR) bodyexpr = mkpair(mksym("begin"), bdy);
-        else bodyexpr = bdy->u.p.car;
-        Val* closure = mkproc_closure(params, bodyexpr, env);
-        env_add(env, lname, closure);
-        /* now evaluate bindings and call */
-        /* create new env */
+        /* normal let */
         Env* newenv = make_env(env);
-        for (Val* t=bnds; t && t->type==V_PAIR; t=t->u.p.cdr) {
+        for (Val* t=bindings; t && t->type==V_PAIR; t=t->u.p.cdr) {
           Val* b = t->u.p.car;
+          if (b->type != V_PAIR) ts_error("let: bad binding");
           char* vname = b->u.p.car->u.s;
           Val* val = ts_eval(b->u.p.cdr->u.p.car, env);
           env_add(newenv, vname, val);
         }
-        /* bind function name in newenv? for recursion, closure env is env (parent) already has lname? We added to env, okay */
-        /* evaluate body in newenv */
-        Val* res = VVOID;
-        for (Val* t=bdy; t && t->type==V_PAIR; t=t->u.p.cdr) {
-          res = ts_eval(t->u.p.car, newenv);
-        }
-        return res;
+        if (ts_eval_seq_tail(body, newenv, &expr)) { env = newenv; continue; }
+        return ts_eval_ret(VVOID, normalize_false);
       }
-      /* normal let */
-      Env* newenv = make_env(env);
-      for (Val* t=bindings; t && t->type==V_PAIR; t=t->u.p.cdr) {
-        Val* b = t->u.p.car;
-        if (b->type != V_PAIR) ts_error("let: bad binding");
-        char* vname = b->u.p.car->u.s;
-        Val* val = ts_eval(b->u.p.cdr->u.p.car, env);
-        env_add(newenv, vname, val);
-      }
-      Val* res = VVOID;
-      for (Val* t=body; t && t->type==V_PAIR; t=t->u.p.cdr) {
-        res = ts_eval(t->u.p.car, newenv);
-      }
-      return res;
-    }
-    if (strcmp(name, "let*") == 0) {
-      if (is_nil(args) || args->type != V_PAIR) ts_error("let*: bad syntax");
-      Val* bindings = args->u.p.car;
-      Val* body = args->u.p.cdr;
-      Env* newenv = make_env(env);
-      for (Val* t=bindings; t && t->type==V_PAIR; t=t->u.p.cdr) {
-        Val* b = t->u.p.car;
-        char* vname = b->u.p.car->u.s;
-        Val* val = ts_eval(b->u.p.cdr->u.p.car, newenv);
-        env_add(newenv, vname, val);
-      }
-      Val* res = VVOID;
-      for (Val* t=body; t && t->type==V_PAIR; t=t->u.p.cdr) {
-        res = ts_eval(t->u.p.car, newenv);
-      }
-      return res;
-    }
-    if (strcmp(name, "letrec") == 0) {
-      /* treat like let* but eval in same env sequentially */
-      if (is_nil(args) || args->type != V_PAIR) ts_error("letrec: bad syntax");
-      Val* bindings = args->u.p.car;
-      Val* body = args->u.p.cdr;
-      Env* newenv = make_env(env);
-      /* first add placeholders */
-      for (Val* t=bindings; t && t->type==V_PAIR; t=t->u.p.cdr) {
-        Val* b = t->u.p.car;
-        env_add(newenv, b->u.p.car->u.s, VVOID);
-      }
-      for (Val* t=bindings; t && t->type==V_PAIR; t=t->u.p.cdr) {
-        Val* b = t->u.p.car;
-        char* vname = b->u.p.car->u.s;
-        Val* val = ts_eval(b->u.p.cdr->u.p.car, newenv);
-        /* set */
-        for (int i=0;i<newenv->n;i++) if (strcmp(newenv->names[i],vname)==0) newenv->vals[i]=val;
-      }
-      Val* res = VVOID;
-      for (Val* t=body; t && t->type==V_PAIR; t=t->u.p.cdr) {
-        res = ts_eval(t->u.p.car, newenv);
-      }
-      return res;
-    }
-    if (strcmp(name, "cond") == 0) {
-      for (Val* t=args; t && t->type==V_PAIR; t=t->u.p.cdr) {
-        Val* clause = t->u.p.car;
-        if (clause->type != V_PAIR) ts_error("cond: bad clause");
-        Val* test = clause->u.p.car;
-        if (strcmp(test->type==V_SYM?test->u.s:"","else")==0 && test->type==V_SYM) {
-          /* else clause */
-          Val* res = VVOID;
-          Val* cbody = clause->u.p.cdr;
-          for (Val* tt=cbody; tt && tt->type==V_PAIR; tt=tt->u.p.cdr) res = ts_eval(tt->u.p.car, env);
-          return res;
-        }
-        Val* tv = ts_eval(test, env);
-        if (is_true(tv)) {
-          Val* cbody = clause->u.p.cdr;
-          if (is_nil(cbody)) return tv;
-          /* support => */
-          if (cbody->type==V_PAIR && cbody->u.p.car && cbody->u.p.car->type==V_SYM && strcmp(cbody->u.p.car->u.s,"=>")==0) {
-            Val* proc = ts_eval(cbody->u.p.cdr->u.p.car, env);
-            return ts_apply(proc, mkpair(tv, VNIL), env);
-          }
-          Val* res = VVOID;
-          for (Val* tt=cbody; tt && tt->type==V_PAIR; tt=tt->u.p.cdr) res = ts_eval(tt->u.p.car, env);
-          return res;
-        }
-      }
-      return VVOID;
-    }
-    if (strcmp(name, "and") == 0) {
-      if (is_nil(args)) return VTRUE;
-      Val* res = VTRUE;
-      for (Val* t=args; t && t->type==V_PAIR; t=t->u.p.cdr) {
-        res = ts_eval(t->u.p.car, env);
-        if (!is_true(res)) return res;
-      }
-      return res;
-    }
-    if (strcmp(name, "or") == 0) {
-      if (is_nil(args)) return VFALSE;
-      for (Val* t=args; t && t->type==V_PAIR; t=t->u.p.cdr) {
-        Val* res = ts_eval(t->u.p.car, env);
-        if (is_true(res)) return res;
-      }
-      return VFALSE;
-    }
-    if (strcmp(name, "when") == 0) {
-      if (is_nil(args) || args->type!=V_PAIR) ts_error("when: bad syntax");
-      Val* test = ts_eval(args->u.p.car, env);
-      if (is_true(test)) {
-        Val* res=VVOID;
-        for (Val* t=args->u.p.cdr; t && t->type==V_PAIR; t=t->u.p.cdr) res=ts_eval(t->u.p.car,env);
-        return res;
-      }
-      return VVOID;
-    }
-    if (strcmp(name, "unless") == 0) {
-      if (is_nil(args) || args->type!=V_PAIR) ts_error("unless: bad syntax");
-      Val* test = ts_eval(args->u.p.car, env);
-      if (!is_true(test)) {
-        Val* res=VVOID;
-        for (Val* t=args->u.p.cdr; t && t->type==V_PAIR; t=t->u.p.cdr) res=ts_eval(t->u.p.car,env);
-        return res;
-      }
-      return VVOID;
-    }
-    if (strcmp(name, "case") == 0) {
-      /* (case key ((a b) ...) (else ...)) */
-      if (is_nil(args) || args->type!=V_PAIR) ts_error("case: bad syntax");
-      Val* key = ts_eval(args->u.p.car, env);
-      for (Val* t=args->u.p.cdr; t && t->type==V_PAIR; t=t->u.p.cdr) {
-        Val* clause = t->u.p.car;
-        if (clause->type != V_PAIR) ts_error("case: bad clause");
-        Val* datums = clause->u.p.car;
-        Val* cbody = clause->u.p.cdr;
-        int match = 0;
-        if (datums->type == V_SYM && strcmp(datums->u.s, "else")==0) match = 1;
-        else {
-          /* datums should be list */
-          Val* dlist = datums;
-          if (dlist->type != V_PAIR) dlist = mkpair(dlist, VNIL);
-          for (Val* d=dlist; d && d->type==V_PAIR; d=d->u.p.cdr) {
-            if (/* equal? */ 0) {}
-            /* compare values: use equal for symbols/numbers */
-            Val* dv = d->u.p.car;
-            /* simple equality */
-            int eq=0;
-            if (key->type==V_SYM && dv->type==V_SYM && strcmp(key->u.s,dv->u.s)==0) eq=1;
-            else if (key->type==V_NUM && dv->type==V_NUM && key->u.n==dv->u.n) eq=1;
-            else if (key->type==V_CHAR && dv->type==V_CHAR && key->u.ch==dv->u.ch) eq=1;
-            else if (key->type==V_STR && dv->type==V_STR && strcmp(key->u.s,dv->u.s)==0) eq=1;
-            else if (key==dv) eq=1;
-            if (eq) { match=1; break; }
-          }
-        }
-        if (match) {
-          Val* res=VVOID;
-          for (Val* tt=cbody; tt && tt->type==V_PAIR; tt=tt->u.p.cdr) res=ts_eval(tt->u.p.car, env);
-          return res;
-        }
-      }
-      return VVOID;
-    }
-    if (strcmp(name, "delay") == 0) {
-      /* promise: store expr and env */
-      /* represent as pair ('promise' expr env?) We'll just eval on force by re-eval; store closure */
-      /* simple: (delay e) => (lambda () e) but env capture */
-      Val* body = args;
-      if (body->type==V_PAIR && body->u.p.cdr && body->u.p.cdr->type==V_PAIR) body = mkpair(mksym("begin"), body);
-      else if (body->type==V_PAIR) body = body->u.p.car; /* single? keep as expr */
-      /* We'll wrap: (lambda () <expr>) */
-      /* reconstruct body from args original */
-      Val* lam = mkpair(mksym("lambda"), mkpair(VNIL, args));
-      return ts_eval(lam, env);
-    }
-    if (strcmp(name, "do") == 0) {
-      /* (do ((var init step) ...) (test result...) body...) */
-      /* implement basic */
-      if (is_nil(args) || args->type!=V_PAIR) ts_error("do: bad syntax");
-      Val* bindings = args->u.p.car;
-      Val* clauses = args->u.p.cdr;
-      if (clauses->type != V_PAIR) ts_error("do: bad syntax");
-      Val* testclause = clauses->u.p.car;
-      Val* body = clauses->u.p.cdr;
-      Env* loopenv = make_env(env);
-      /* init */
-      for (Val* t=bindings; t && t->type==V_PAIR; t=t->u.p.cdr) {
-        Val* b = t->u.p.car;
-        char* vname = b->u.p.car->u.s;
-        Val* init = ts_eval(b->u.p.cdr->u.p.car, env);
-        env_add(loopenv, vname, init);
-      }
-      for (;;) {
-        Val* test = ts_eval(testclause->u.p.car, loopenv);
-        if (is_true(test)) {
-          Val* res = VVOID;
-          Val* rlist = testclause->u.p.cdr;
-          for (Val* t=rlist; t && t->type==V_PAIR; t=t->u.p.cdr) res = ts_eval(t->u.p.car, loopenv);
-          return res;
-        }
-        /* body */
-        for (Val* t=body; t && t->type==V_PAIR; t=t->u.p.cdr) ts_eval(t->u.p.car, loopenv);
-        /* step */
-        /* evaluate steps in old env? use loopenv */
-        /* need compute new values first */
-        /* collect */
-        /* We'll update by re-adding? env_set */
-        /* For simplicity, create mapping */
-        /* Evaluate steps */
+      if (strcmp(name, "let*") == 0) {
+        if (is_nil(args) || args->type != V_PAIR) ts_error("let*: bad syntax");
+        Val* bindings = args->u.p.car;
+        Val* body = args->u.p.cdr;
+        Env* newenv = make_env(env);
         for (Val* t=bindings; t && t->type==V_PAIR; t=t->u.p.cdr) {
           Val* b = t->u.p.car;
-          Val* stepexpr = (b->u.p.cdr->u.p.cdr && b->u.p.cdr->u.p.cdr->type==V_PAIR) ? b->u.p.cdr->u.p.cdr->u.p.car : b->u.p.car;
-          /* if no step, var stays */
           char* vname = b->u.p.car->u.s;
-          int hasstep = (b->u.p.cdr->u.p.cdr && b->u.p.cdr->u.p.cdr->type==V_PAIR);
-          if (hasstep) {
-            Val* nv = ts_eval(stepexpr, loopenv);
-            env_set(loopenv, vname, nv);
+          Val* val = ts_eval(b->u.p.cdr->u.p.car, newenv);
+          env_add(newenv, vname, val);
+        }
+        if (ts_eval_seq_tail(body, newenv, &expr)) { env = newenv; continue; }
+        return ts_eval_ret(VVOID, normalize_false);
+      }
+      if (strcmp(name, "letrec") == 0) {
+        /* treat like let* but eval in same env sequentially */
+        if (is_nil(args) || args->type != V_PAIR) ts_error("letrec: bad syntax");
+        Val* bindings = args->u.p.car;
+        Val* body = args->u.p.cdr;
+        Env* newenv = make_env(env);
+        /* first add placeholders */
+        for (Val* t=bindings; t && t->type==V_PAIR; t=t->u.p.cdr) {
+          Val* b = t->u.p.car;
+          env_add(newenv, b->u.p.car->u.s, VVOID);
+        }
+        for (Val* t=bindings; t && t->type==V_PAIR; t=t->u.p.cdr) {
+          Val* b = t->u.p.car;
+          char* vname = b->u.p.car->u.s;
+          Val* val = ts_eval(b->u.p.cdr->u.p.car, newenv);
+          /* set */
+          for (int i=0;i<newenv->n;i++) if (strcmp(newenv->names[i],vname)==0) newenv->vals[i]=val;
+        }
+        if (ts_eval_seq_tail(body, newenv, &expr)) { env = newenv; continue; }
+        return ts_eval_ret(VVOID, normalize_false);
+      }
+      if (strcmp(name, "cond") == 0) {
+        Val* t = args;
+        int cond_done = 0;
+        while (t && t->type == V_PAIR) {
+          Val* clause = t->u.p.car;
+          if (clause->type != V_PAIR) ts_error("cond: bad clause");
+          Val* test = clause->u.p.car;
+          if (test->type==V_SYM && strcmp(test->u.s,"else")==0) {
+            /* else clause */
+            Val* cbody = clause->u.p.cdr;
+            if (ts_eval_seq_tail(cbody, env, &expr)) cond_done = 1;
+            else return ts_eval_ret(VVOID, normalize_false);
+            break;
+          }
+          Val* tv = ts_eval(test, env);
+          if (is_true(tv)) {
+            Val* cbody = clause->u.p.cdr;
+            if (is_nil(cbody)) return ts_eval_ret(tv, normalize_false);
+            /* support => */
+            if (cbody->type==V_PAIR && cbody->u.p.car && cbody->u.p.car->type==V_SYM && strcmp(cbody->u.p.car->u.s,"=>")==0) {
+              proc = ts_eval(cbody->u.p.cdr->u.p.car, env);
+              aargs = mkpair(tv, VNIL);
+              do_apply = 1;
+              cond_done = 1;
+              break;
+            }
+            if (ts_eval_seq_tail(cbody, env, &expr)) cond_done = 1;
+            else return ts_eval_ret(VVOID, normalize_false);
+            break;
+          }
+          t = t->u.p.cdr;
+        }
+        if (cond_done) continue;
+        return ts_eval_ret(VVOID, normalize_false);
+      }
+      if (strcmp(name, "and") == 0) {
+        if (is_nil(args)) return ts_eval_ret(VTRUE, normalize_false);
+        Val* t = args;
+        int tail_ready = 0;
+        while (t && t->type == V_PAIR) {
+          if (t->u.p.cdr && t->u.p.cdr->type == V_PAIR) {
+            Val* res = ts_eval(t->u.p.car, env);
+            if (!is_true(res)) return ts_eval_ret(res, normalize_false);
+            t = t->u.p.cdr;
+          } else {
+            expr = t->u.p.car;
+            tail_ready = 1;
+            break;
           }
         }
+        if (tail_ready) continue;
+        return ts_eval_ret(VTRUE, normalize_false);
+      }
+      if (strcmp(name, "or") == 0) {
+        if (is_nil(args)) return ts_eval_ret(VFALSE, normalize_false);
+        Val* t = args;
+        int tail_ready = 0;
+        while (t && t->type == V_PAIR) {
+          if (t->u.p.cdr && t->u.p.cdr->type == V_PAIR) {
+            Val* res = ts_eval(t->u.p.car, env);
+            if (is_true(res)) return ts_eval_ret(res, normalize_false);
+            t = t->u.p.cdr;
+          } else {
+            expr = t->u.p.car;
+            tail_ready = 1;
+            break;
+          }
+        }
+        if (tail_ready) { normalize_false = 1; continue; }
+        return ts_eval_ret(VFALSE, normalize_false);
+      }
+      if (strcmp(name, "when") == 0) {
+        if (is_nil(args) || args->type!=V_PAIR) ts_error("when: bad syntax");
+        Val* test = ts_eval(args->u.p.car, env);
+        if (is_true(test)) {
+          if (ts_eval_seq_tail(args->u.p.cdr, env, &expr)) continue;
+        }
+        return ts_eval_ret(VVOID, normalize_false);
+      }
+      if (strcmp(name, "unless") == 0) {
+        if (is_nil(args) || args->type!=V_PAIR) ts_error("unless: bad syntax");
+        Val* test = ts_eval(args->u.p.car, env);
+        if (!is_true(test)) {
+          if (ts_eval_seq_tail(args->u.p.cdr, env, &expr)) continue;
+        }
+        return ts_eval_ret(VVOID, normalize_false);
+      }
+      if (strcmp(name, "case") == 0) {
+        /* (case key ((a b) ...) (else ...)) */
+        if (is_nil(args) || args->type!=V_PAIR) ts_error("case: bad syntax");
+        Val* key = ts_eval(args->u.p.car, env);
+        Val* t = args->u.p.cdr;
+        int case_done = 0;
+        while (t && t->type == V_PAIR) {
+          Val* clause = t->u.p.car;
+          if (clause->type != V_PAIR) ts_error("case: bad clause");
+          Val* datums = clause->u.p.car;
+          Val* cbody = clause->u.p.cdr;
+          int match = 0;
+          if (datums->type == V_SYM && strcmp(datums->u.s, "else")==0) match = 1;
+          else {
+            /* datums should be list */
+            Val* dlist = datums;
+            if (dlist->type != V_PAIR) dlist = mkpair(dlist, VNIL);
+            for (Val* d=dlist; d && d->type==V_PAIR; d=d->u.p.cdr) {
+              /* compare values: use equal for symbols/numbers */
+              Val* dv = d->u.p.car;
+              /* simple equality */
+              int eq=0;
+              if (key->type==V_SYM && dv->type==V_SYM && strcmp(key->u.s,dv->u.s)==0) eq=1;
+              else if (key->type==V_NUM && dv->type==V_NUM && key->u.n==dv->u.n) eq=1;
+              else if (key->type==V_CHAR && dv->type==V_CHAR && key->u.ch==dv->u.ch) eq=1;
+              else if (key->type==V_STR && dv->type==V_STR && strcmp(key->u.s,dv->u.s)==0) eq=1;
+              else if (key==dv) eq=1;
+              if (eq) { match=1; break; }
+            }
+          }
+          if (match) {
+            if (ts_eval_seq_tail(cbody, env, &expr)) case_done = 1;
+            else return ts_eval_ret(VVOID, normalize_false);
+            break;
+          }
+          t = t->u.p.cdr;
+        }
+        if (case_done) continue;
+        return ts_eval_ret(VVOID, normalize_false);
+      }
+      if (strcmp(name, "delay") == 0) {
+        /* promise: wrap as a thunk (lambda () args...) */
+        Val* lam = mkpair(mksym("lambda"), mkpair(VNIL, args));
+        expr = lam;
+        continue;
+      }
+      if (strcmp(name, "do") == 0) {
+        /* (do ((var init step) ...) (test result...) body...) */
+        if (is_nil(args) || args->type!=V_PAIR) ts_error("do: bad syntax");
+        Val* bindings = args->u.p.car;
+        Val* clauses = args->u.p.cdr;
+        if (clauses->type != V_PAIR) ts_error("do: bad syntax");
+        Val* testclause = clauses->u.p.car;
+        Val* body = clauses->u.p.cdr;
+        Env* loopenv = make_env(env);
+        /* init */
+        for (Val* t=bindings; t && t->type==V_PAIR; t=t->u.p.cdr) {
+          Val* b = t->u.p.car;
+          char* vname = b->u.p.car->u.s;
+          Val* init = ts_eval(b->u.p.cdr->u.p.car, env);
+          env_add(loopenv, vname, init);
+        }
+        for (;;) {
+          Val* test = ts_eval(testclause->u.p.car, loopenv);
+          if (is_true(test)) {
+            Val* rlist = testclause->u.p.cdr;
+            if (ts_eval_seq_tail(rlist, loopenv, &expr)) env = loopenv;
+            else return ts_eval_ret(VVOID, normalize_false);
+            break;
+          }
+          /* body */
+          for (Val* t=body; t && t->type==V_PAIR; t=t->u.p.cdr) ts_eval(t->u.p.car, loopenv);
+          /* step */
+          /* evaluate steps in old env? use loopenv */
+          for (Val* t=bindings; t && t->type==V_PAIR; t=t->u.p.cdr) {
+            Val* b = t->u.p.car;
+            Val* stepexpr = (b->u.p.cdr->u.p.cdr && b->u.p.cdr->u.p.cdr->type==V_PAIR) ? b->u.p.cdr->u.p.cdr->u.p.car : b->u.p.car;
+            /* if no step, var stays */
+            char* vname = b->u.p.car->u.s;
+            int hasstep = (b->u.p.cdr->u.p.cdr && b->u.p.cdr->u.p.cdr->type==V_PAIR);
+            if (hasstep) {
+              Val* nv = ts_eval(stepexpr, loopenv);
+              env_set(loopenv, vname, nv);
+            }
+          }
+        }
+        continue;
       }
     }
-  }
 
-  /* function application */
-  Val* proc = ts_eval(op, env);
-  /* eval args */
-  Val* evaled = VNIL;
-  /* build list */
-  Val* cur = args;
-  Val* rev = VNIL;
-  while (cur && cur->type == V_PAIR) {
-    Val* v = ts_eval(cur->u.p.car, env);
-    rev = mkpair(v, rev);
-    cur = cur->u.p.cdr;
+    /* function application */
+    proc = ts_eval(op, env);
+    /* eval args */
+    Val* cur = args;
+    Val* rev = VNIL;
+    while (cur && cur->type == V_PAIR) {
+      Val* v = ts_eval(cur->u.p.car, env);
+      rev = mkpair(v, rev);
+      cur = cur->u.p.cdr;
+    }
+    /* reverse rev */
+    Val* ae = VNIL;
+    for (Val* t=rev; t && t->type==V_PAIR; t=t->u.p.cdr) {
+      ae = mkpair(t->u.p.car, ae);
+    }
+    aargs = ae;
+    do_apply = 1;
+    continue;
   }
-  /* reverse rev */
-  Val* ae = VNIL;
-  for (Val* t=rev; t && t->type==V_PAIR; t=t->u.p.cdr) {
-    ae = mkpair(t->u.p.car, ae);
-  }
-  /* if args not list? */
-  return ts_apply(proc, ae, env);
 }
 
 static Val* ts_apply(Val* proc, Val* args, Env* env) {
@@ -1400,8 +1768,6 @@ static Val* prim_vector_fill(Val* args, Env* env) {
 }
 
 /* I/O */
-static Val* ts_current_input = NULL;
-static Val* ts_current_output = NULL;
 static Val* prim_current_input_port(Val* args, Env* env) {
   Val* v=mkval(V_PORT);
   v->u.port = ts_in ? ts_in : stdin;
@@ -1635,62 +2001,35 @@ static Val* prim_eval(Val* args, Env* env) {
   }
   return ts_eval(expr, e);
 }
-static Val* prim_apply(Val* args, Env* env) {
-  Val* proc = ts_eval(args->u.p.car, env);
-  /* args list is second arg, but may be followed by more? Standard apply: (apply proc arg1 ... args) */
-  /* Handle common: (apply proc list) */
-  Val* rest = args->u.p.cdr;
-  if (rest && rest->type==V_PAIR && rest->u.p.cdr && rest->u.p.cdr->type==V_PAIR) {
-    /* multiple: build arg list */
-    /* collect all but last into list, then append last list */
-    Val* collected = VNIL;
-    Val* cur = rest;
-    /* We'll build list of all args except last, then append last list */
-    /* gather into array */
-    /* simpler: recursively */
-    /* Build list of evaluated? apply receives expressions? In scheme apply's args are evaluated already by eval application. Here prim_apply called with evaluated args already? 
-       Actually eval application evaluates operator and operands. So args are values. proc is value (passed as first arg value). Wait prim_apply's first arg is proc value? In eval, operator proc is ts_eval(op) and args evaluated. If user calls (apply f '(1 2)), then args = [f, (1 2)] values. Good. */
-    /* If more than two args, combine */
-    /* We'll handle two-arg case first */
-  }
+/* Combine the arguments of apply after the procedure argument:
+   (apply proc a b '(c d)) -> (a b c d), (apply proc '(a b)) -> (a b). */
+static Val* apply_build_arglist(Val* rest, Env* env) {
   Val* arglist = VNIL;
-  if (rest && rest->type==V_PAIR) {
-    if (rest->u.p.cdr && rest->u.p.cdr->type==V_PAIR) {
-      /* multiple: all but last are individual args, last is list */
-      Val* t = rest;
-      Val* last = NULL;
-      /* find last */
-      /* Build list of individual args excluding last list */
-      /* We'll iterate */
-      Val* items = VNIL;
+  if (rest && rest->type == V_PAIR) {
+    if (rest->u.p.cdr && rest->u.p.cdr->type == V_PAIR) {
+      int n = 0;
+      for (Val* x = rest; x && x->type == V_PAIR; x = x->u.p.cdr) n++;
       Val* rev = VNIL;
-      Val* cur2 = rest;
-      /* collect all nodes */
-      /* count */
-      int n=0; for (Val* x=rest; x && x->type==V_PAIR; x=x->u.p.cdr) n++;
-      /* take first n-1 as individual, last as list */
       Val* node = rest;
-      for (int i=0;i<n-1;i++) {
+      for (int i = 0; i < n - 1; i++) {
         rev = mkpair(node->u.p.car, rev);
         node = node->u.p.cdr;
       }
       Val* lastlist = node->u.p.car;
-      /* reverse rev */
-      for (Val* x=rev; x && x->type==V_PAIR; x=x->u.p.cdr) items = mkpair(x->u.p.car, items);
-      /* append lastlist */
-      /* build combined */
-      /* copy items then lastlist */
-      /* Use append */
-      Val* combined_args = mkpair(items, mkpair(lastlist, VNIL));
-      /* call append primitive */
-      /* Actually items is a list; lastlist is a list. Need concatenate */
-      /* construct list containing items and lastlist? prim_append expects list of lists */
+      Val* items = VNIL;
+      for (Val* x = rev; x && x->type == V_PAIR; x = x->u.p.cdr)
+        items = mkpair(x->u.p.car, items);
       Val* arg_for_append = mkpair(items, mkpair(lastlist, VNIL));
       arglist = prim_append(arg_for_append, env);
     } else {
       arglist = rest->u.p.car;
     }
   }
+  return arglist;
+}
+static Val* prim_apply(Val* args, Env* env) {
+  Val* proc = ts_eval(args->u.p.car, env);
+  Val* arglist = apply_build_arglist(args->u.p.cdr, env);
   return ts_apply(proc, arglist, env);
 }
 static Val* prim_call_cc(Val* args, Env* env) {
@@ -1781,8 +2120,12 @@ static Val* prim_exit(Val* args, Env* env) {
   return VVOID;
 }
 static Val* prim_quit(Val* args, Env* env) { return prim_exit(args, env); }
-static Val* prim_gc(Val* args, Env* env) { return VVOID; }
-static Val* prim_gcverbose(Val* args, Env* env) { return VVOID; }
+static Val* prim_gc(Val* args, Env* env) {
+  (void)args; (void)env;
+  ts_gc_collect();
+  return VVOID;
+}
+static Val* prim_gcverbose(Val* args, Env* env) { (void)args; (void)env; return VVOID; }
 static Val* prim_tracing(Val* args, Env* env) { return VVOID; }
 static Val* prim_new_segment(Val* args, Env* env) { return VVOID; }
 static Val* prim_get_closure_code(Val* args, Env* env) { return VVOID; }
@@ -2187,6 +2530,7 @@ static void ts_repl(void) {
 }
 
 void RunScheme(void) {
+  ts_gc_set_stack_bottom(__builtin_frame_address(0));
   init_constants();
   ts_rng_state ^= (uint64_t)time(NULL);
   if (!ts_rng_state) ts_rng_state = 0x9e3779b97f4a7c15ULL;

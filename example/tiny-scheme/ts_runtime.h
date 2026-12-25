@@ -70,6 +70,10 @@ Val* ts_eval(Val* expr, Env* env);
 void ts_write_val(Val* v, FILE* f, int display);
 void init_constants(void);
 Env* make_env(Env* parent);
+
+/* ガベージコレクション (ts_runtime.c) と ts_parser.c 側のルート走査 */
+void ts_gc_set_stack_bottom(void* addr);
+void ts_parser_gc_scan(void (*visit)(void*));
 void install_prims(Env* env);
 Val* prim_load(Val* args, Env* env);
 int ts_paren_depth(const char* s);
