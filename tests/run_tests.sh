@@ -79,7 +79,7 @@ fi
 # ------------------------------------------------------------
 # 例題のビルドとテスト
 # ------------------------------------------------------------
-for ex in tiny-basic tiny-forth tiny-pascal tiny-scheme; do
+for ex in tiny-basic tiny-forth tiny-pascal tiny-scheme macro-scheme; do
     # 入力を /dev/null にして実行する: inkey を使うテストが端末の stdin を
     # 触ると、timeout が作る背面プロセスグループで tcsetattr が SIGTTOU に
     # より停止し、テストがハングする (端末から make test を実行した場合)。

@@ -56,7 +56,7 @@ nwcc2 で言語を作る方法は、大きく次の 2 つです。
 
 2. **AST 構築＋インタプリタ（または REPL）**
    - アクションで実行ノード（AST）を組み立て、別の C ファイルに書いたランタイムがそれを評価・実行します。
-   - 例: `example/tiny-basic/`、`example/tiny-forth/`、`example/tiny-scheme/`
+   - 例: `example/tiny-basic/`、`example/tiny-forth/`、`example/tiny-scheme/`、`example/macro-scheme/`
    - 向いている用途: 変数・制御構文・REPL・動的な値を扱う場合。
 
 本書の 6 節では、両方のスタイルを実際に作ります。電卓言語 `calc` は 2 のスタイル（より軽量に `NwccExpr` と `NwccRunSource` を使う形）で実装します。
@@ -1289,7 +1289,8 @@ AST インタプリタでは、アクションでノードを組み立て、ラ�
 - 式の左辺・演算子・単項演算子などの一時状態は、入れ子の呼び出しで上書きされないよう保存・復元スタックを持ちます。
 - 文字列やベクタなど言語固有の値まで扱う場合は、`NwccExpr` ではなく自前の式規則を書きます。
 
-具体的な実装は `example/tiny-basic/`、`example/tiny-forth/`、`example/tiny-scheme/` を参照してください。
+具体的な実装は `example/tiny-basic/`、`example/tiny-forth/`、`example/tiny-scheme/`、`example/macro-scheme/` を参照してください。
+既存の評価器にマクロのような構文を追加する例は、7.1 節の `macro-scheme` を参照してください。
 
 ### 6.6 REPL とファイル実行を両立させる
 
@@ -1311,7 +1312,7 @@ REPL では、1 行の解析に失敗してもプロセスを終了させたく�
 
 ## 7. 実装パターンと同梱サンプル
 
-`example/` には 4 つの言語実装があります。文法の書き方とランタイムの分け方を学ぶ材料として使えます。
+`example/` には 5 つの言語実装があります。文法の書き方とランタイムの分け方を学ぶ材料として使えます。
 
 | ディレクトリ | 方式 | 主なファイル | 特徴 |
 |--------------|------|--------------|------|
@@ -1319,6 +1320,7 @@ REPL では、1 行の解析に失敗してもプロセスを終了させたく�
 | `example/tiny-forth/` | AST インタプリタ + REPL | `tiny-forth.n`, `tf_runtime.c`, `tf_runtime.h` | スタック型、`[ ]` 中置式、単語定義 |
 | `example/tiny-pascal/` | 直接コード生成（Pascal → C） | `tiny-pascal.n`, `hello.pas` | 先頭アクションに C ヘルパ、配列・文字列・ランタイム出力 |
 | `example/tiny-scheme/` | AST インタプリタ + REPL | `tiny-scheme.n`, `ts_parser.c`, `ts_runtime.c` | S 式、`Val*` 評価器、`ts_parser.c` がトークン処理と AST 構築を担当 |
+| `example/macro-scheme/` | AST インタプリタ + REPL | `macro-scheme.n`, `ts_parser.c`, `ts_runtime.c` | tiny-scheme に Common Lisp 風マクロ (`defmacro` / `macrolet`) を追加 |
 
 各 example の基本的な使い方（リポジトリのルートから実行）:
 
@@ -1327,9 +1329,53 @@ REPL では、1 行の解析に失敗してもプロセスを終了させたく�
 (cd example/tiny-forth && make && ./tiny-forth hello.4th && make test)
 (cd example/tiny-pascal && make && ./tiny-pascal hello.pas && g++ -o hello hello.c && ./hello && make test)
 (cd example/tiny-scheme && make && ./tiny-scheme hello.scm && make test)
+(cd example/macro-scheme && make && ./macro-scheme testmacro.scm && make test)
 ```
 
 各 example の `README.md` / 使用手引書 / 仕様書に、対応する言語サブセットとテストの詳細があります。ゲーム類は `example/*/games/` にあり、`shooter.md` に操作方法と実装メモがあります。
+
+### 7.1 macro-scheme のマクロ拡張
+
+`example/macro-scheme/` は `example/tiny-scheme/` を複製し、文法ファイルを `macro-scheme.n`、実行ファイルを `macro-scheme` に名前を変えたうえで、ランタイム `ts_runtime.c` に Common Lisp 風のマクロ機能を追加したサンプルです。`nwcc2` の文法自体は `Main = </ TsMain(); /> ;` のままで、Scheme の式は `ts_parser.c` のトークンマッチャが `Val*` として読み、`ts_runtime.c` の評価器が評価します。既存の AST インタプリタに言語機能を追加する例として使えます。
+
+追加されている構文と手続き:
+
+- `defmacro` / `define-macro`: `(defmacro 名前 ラムダリスト 本体...)`。Common Lisp 風のラムダリスト (`&optional` / `&rest` / `&body` / `&key` / `&aux` / `&whole` / `&environment`、分割代入、ドキュメント文字列) を使えます。
+- `macrolet`: レキシカルスコープのローカルマクロ。
+- `macroexpand` / `macroexpand-1` / `macro-expand`: マクロ展開の確認用。`macro-expand` は `macroexpand` の別名。
+- `gensym`: `(gensym)` または `(gensym "prefix")` で一意なシンボルを生成。
+
+実装の要点:
+
+- マクロは `V_PROC` に `is_macro` フラグを立てた値として表現し、`#<macro 名前>` と表示します。
+- `ts_eval()` は特殊形式を判定した後、関数適用の前に対象演算子がマクロなら `macro_apply()` で未評価の引数フォームを束縛して本体を評価し、得られた展開結果を `expr` に入れて同じ `continue` ループで評価します。このため展開後も末尾位置が保たれます。
+- マクロのパラメータ束縛は Common Lisp のラムダリスト用 `cl_bind_lambda_list()` が行い、通常の Scheme クロージャ用 `bind_params()` とは分離されています。
+- マクロ本体は展開時に評価されます。本体から補助関数を呼ぶ場合は、その関数をマクロ使用前に定義しておきます。
+- 一括展開フェーズはなく、関数本体にあるマクロ呼び出しはその関数が呼ばれるたびに再展開されます。
+
+簡単な例:
+
+```scheme
+(defmacro my-when (test &body body)
+  `(if ,test (begin ,@body)))
+
+(my-when #t (display "yes") (newline))
+```
+
+ビルドとテスト:
+
+```sh
+cd example/macro-scheme
+make
+./macro-scheme testmacro.scm
+make test          # hello / feats / inkey / tco / gc / testmacro
+```
+
+`make test` は `testmacro.scm` でマクロ機能を確認し、ルートの `make test` では `example: macro-scheme` として同じテストが実行されます。`testall.scm` の出力は `tiny-scheme` と一致します。
+
+制限: 衛生マクロ (`define-syntax` / `syntax-rules`) は未対応です。特殊形式と同名のマクロは定義できません（評価器が特殊形式を先に判定します）。`&environment` は `nil` を束縛するプレースホルダで、`&key` の未知キーワードは無視されます。
+
+詳細は `example/macro-scheme/README.md` と `example/macro-scheme/macro-scheme使用手引書.md` を参照してください。
 
 ---
 
@@ -1460,10 +1506,10 @@ ok   rule context survives nesting deeper than the 512-frame rule stack
 ok   --runtime-dir resolves the executable found via PATH
 ok   linter handles a 50000-rule left-recursion chain without stack overflow
 -----
-71 passed, 0 failed
+72 passed, 0 failed
 ```
 
-`make test` は自己ホストの固定点一致（`nwcc.c` / `nwcclex.c` が再生成結果とバイト一致）、4 つの example（tiny-basic / tiny-forth / tiny-pascal / tiny-scheme）、バックトラック・先読み・型付き規則・字句ディレクティブ・Include・scaffold、共通言語部品（`NwccExpr` 式文法・キーワード/演算子照合・`NwccRunSource`）、nwcc2 の追加機能（`--check` リンタ、診断・位置情報、トレース/カバレッジ、`Operators`、`NoActionCommit`、`RECOVER`、`fmt`、`test`、calc テンプレート）などの回帰テスト（全 71 項目）を含みます。
+`make test` は自己ホストの固定点一致（`nwcc.c` / `nwcclex.c` が再生成結果とバイト一致）、5 つの example（tiny-basic / tiny-forth / tiny-pascal / tiny-scheme / macro-scheme）、バックトラック・先読み・型付き規則・字句ディレクティブ・Include・scaffold、共通言語部品（`NwccExpr` 式文法・キーワード/演算子照合・`NwccRunSource`）、nwcc2 の追加機能（`--check` リンタ、診断・位置情報、トレース/カバレッジ、`Operators`、`NoActionCommit`、`RECOVER`、`fmt`、`test`、calc テンプレート）などの回帰テスト（全 72 項目）を含みます。
 
 個別の example をテストする場合:
 
@@ -1472,9 +1518,10 @@ make -C example/tiny-basic test
 make -C example/tiny-forth test
 make -C example/tiny-pascal test
 make -C example/tiny-scheme test
+make -C example/macro-scheme test
 ```
 
-`tiny-basic` の `make test` は `tiny-basic-compiler`（BASIC→C コンパイラ）経由のテストを実行します。インタプリタ本体のテストは `./tiny-basic tests/hello.bas` などで個別に実行できます。`tiny-scheme` は `hello.scm` / `feats.scm` / `inkey.scm` を実行します。詳しくは各 example の README を参照してください。
+`tiny-basic` の `make test` は `tiny-basic-compiler`（BASIC→C コンパイラ）経由のテストを実行します。インタプリタ本体のテストは `./tiny-basic tests/hello.bas` などで個別に実行できます。`tiny-scheme` は `hello.scm` / `feats.scm` / `inkey.scm` を実行します。`macro-scheme` は `testmacro.scm` でマクロ機能を検証します。詳しくは各 example の README を参照してください。
 
 ---
 
@@ -1501,6 +1548,7 @@ nwcc2/
 │   ├── Makefile
 │   └── run_tests.sh
 └── example/
+    ├── macro-scheme/
     ├── tiny-basic/
     ├── tiny-forth/
     ├── tiny-pascal/
@@ -1517,6 +1565,7 @@ nwcc2/
 - `docs/tiny-pascal作成手引き書.md`: コード生成方式の実装チュートリアル
 - `README.md`: ビルド方法と概要
 - `example/tiny-*/README.md`, `example/tiny-*/tiny-*仕様書.md`, `example/tiny-*/tiny-*使用手引書.md`: 実装例
+- `example/macro-scheme/README.md`, `example/macro-scheme/macro-scheme使用手引書.md`: マクロ拡張の実装例
 - `example/tiny-*/games/shooter.md`: ゲーム実装のメモ
 - `nwcc_rt.h`: 再利用ランタイムの API 定義（コメント参照）
 - `tests/run_tests.sh`: 機能仕様の実例集（正規の回帰テスト）

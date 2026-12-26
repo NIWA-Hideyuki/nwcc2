@@ -1,0 +1,57 @@
+</
+/* EBNF 規則が組み立てた構文木 (Val*) を評価器へ渡すための宣言。
+   Program() は下の EBNF から生成され、TsMain() が呼び出す。 */
+int Program(void);
+int TsReplMode = 0;
+#include "ts_runtime.h"
+#include "ts_parser.h"
+/>
+Suffix scm;
+Syntax Main;
+
+/* エントリ: ランタイムが REPL / ファイルのループと Program() の呼び出しを行う */
+Main = </ TsMain(); /> ;
+
+/* ============================================================
+ * macro-scheme の構文 (EBNF) — ここが実際に動作する文法
+ *
+ * Scheme のすべての式は datum であり、特殊形式も先頭がシンボルの
+ * リストとして読まれる。各アクションが Val* の構文木を組み立て、
+ * TsEvalTop() が ts_eval() で評価する。
+ *
+ *   program      = { datum } ;
+ *   datum        = quote-form | vector | list | string | char
+ *                | boolean | number | symbol ;
+ *   quote-form   = ("'" | "`" | "," | ",@") datum ;
+ *   vector       = "#(" { datum } ")" ;
+ *   list         = "(" { datum } [ "." datum ] ")" ;
+ * ============================================================ */
+
+/* プログラム = データ式の並び。各データ式を読み取り、その場で評価する。 */
+Program = { datum				</ TsEvalTop(); /> } ;
+
+/* データ式 */
+datum = quote_form | scheme_vector | scheme_list | string_lit
+      | char_lit | boolean_lit | number_lit | symbol_lit ;
+
+/* 引用: ' -> quote, ` -> quasiquote, , -> unquote, ,@ -> unquote-splicing */
+quote_form = TsQuotePrefix			</ TsQuoteBegin(); />
+             datum				</ TsQuoteEnd(); /> ;
+
+/* ベクタ: #( ... ) */
+scheme_vector = TsVecBegin			</ TsVecBeginNode(); />
+                { TsVecItemStart datum		</ TsVecAdd(); /> }
+                TsRParen			</ TsVecEnd(); /> ;
+
+/* リスト: ( ... ) と点対 ( a . b ) */
+scheme_list = TsLParen				</ TsListBegin(); />
+              { TsItemStart datum		</ TsListAdd(); /> }
+              [ TsDot datum			</ TsListDot(); /> ]
+              TsRParen				</ TsListEnd(); /> ;
+
+/* 字句要素 (トークンマッチャが Val* を組み立てる) */
+string_lit  = TsString ;
+char_lit    = TsCharLit ;
+boolean_lit = TsBool ;
+number_lit  = TsNumber ;
+symbol_lit  = TsSymbol ;

@@ -1,0 +1,10 @@
+; tiny-scheme の rnd / clr / sleep / \e の動作確認
+(display "rnd: ") (display (rnd)) (newline)
+(display "scaled: ") (display (* (rnd) 100)) (newline)
+(display "color: \e[31mRED\e[0m") (newline)
+(display "before clr") (newline)
+(clr)
+(display "after clr") (newline)
+(display "before sleep") (newline)
+(sleep 0.05)
+(display "after sleep") (newline)

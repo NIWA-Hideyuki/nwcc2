@@ -124,7 +124,7 @@ Entry = ... ;
 
 ## 例
 
-`example/` に 4 つの例があります。各ディレクトリで `make` を実行するとビルドできます。
+`example/` に 5 つの例があります。各ディレクトリで `make` を実行するとビルドできます。
 
 ### Tiny Pascal compiler (`example/tiny-pascal/`)
 
@@ -157,6 +157,16 @@ Scheme インタプリタです。実行本体は `ts_runtime.c`、トークン�
 cd example/tiny-scheme
 make
 ./tiny-scheme hello.scm
+```
+
+### Macro Scheme interpreter (`example/macro-scheme/`)
+
+tiny-scheme に Common Lisp 風の `defmacro` / `macrolet` を追加した Scheme インタプリタです。マクロは評価時に未評価の引数を受け取って展開されます。
+
+```sh
+cd example/macro-scheme
+make
+./macro-scheme testmacro.scm
 ```
 
 ### Tiny Forth interpreter (`example/tiny-forth/`)

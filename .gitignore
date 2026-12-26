@@ -9,6 +9,7 @@ example/tiny-basic/tiny-basic-compiler
 example/tiny-forth/tiny-forth
 example/tiny-pascal/tiny-pascal
 example/tiny-scheme/tiny-scheme
+example/macro-scheme/macro-scheme
 example/tiny-pascal/hello
 example/tiny-pascal/games/shooter
 example/tiny-basic/games/fireworks
@@ -20,3 +21,4 @@ example/tiny-basic/tests/*
 !example/tiny-basic/tests/Makefile
 
 /nwcc2
+example/macro-scheme/games/*.out

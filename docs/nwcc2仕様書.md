@@ -24,7 +24,8 @@ nwcc2 は、`.n` ファイルに記述した構文規則から C/C++ の再帰�
 - [9. 既知の制約・注意点](#9-既知の制約注意点)
 - [10. 使用例](#10-使用例)
 - [11. 追加機能（型付き規則・ディレクティブ・C 出力・Include・scaffold）](#11-追加機能型付き規則ディレクティブc-出力includescaffold)
-- [12. 著作権](#12-著作権)
+- [12. nwcc2 の追加機能（リンタ・診断・位置情報・RECOVER・ツール）](#12-nwcc2-の追加機能リンタ診断位置情報recoverツール)
+- [13. 著作権](#13-著作権)
 
 ## 2. ディレクトリ構成
 
@@ -47,7 +48,12 @@ nwcc2/
 │   ├── nwcc2仕様書.md
 │   ├── nwcc2使用手引書.md
 │   └── tiny-pascal作成手引き書.md
-├── example/        # tiny-basic / tiny-forth / tiny-pascal / tiny-scheme
+├── example/
+│   ├── macro-scheme/   # tiny-scheme + Common Lisp 風マクロ (defmacro / macrolet)
+│   ├── tiny-basic/
+│   ├── tiny-forth/
+│   ├── tiny-pascal/
+│   └── tiny-scheme/
 └── tests/          # run_tests.sh / Makefile（回帰テスト）
 ```
 
@@ -445,6 +451,17 @@ printf 'a b a\n' > in.n
 ./example in.n
 cat in.c
 ```
+
+### 10.1 同梱サンプル macro-scheme
+
+`example/macro-scheme/` は `example/tiny-scheme/` を複製し、Common Lisp 風マクロ (`defmacro` / `define-macro` / `macrolet` / `macroexpand` / `macroexpand-1`) を追加したサンプルです。文法ファイルは `macro-scheme.n` で、文法規則は `Main = </ TsMain(); /> ;` のみ（先頭アクションで `ts_runtime.h` と `ts_parser.h` を読み込む）、実行ファイルは `macro-scheme` です。
+
+- 実装: `ts_runtime.c` の `V_PROC` に `is_macro` フラグを追加し、`defmacro` / `define-macro` / `macrolet` を特殊形式として扱います。`ts_eval()` で特殊形式判定の後・関数適用の前に演算子がマクロなら未評価引数を束縛して本体を評価し、展開結果を同じ末尾位置で評価します。
+- ラムダリスト: `&optional` / `&rest` / `&body` / `&key` / `&aux` / `&whole` / `&environment` と分割代入に対応します。展開時の補助として `gensym` が接頭辞付きシンボルを生成できます。
+- テスト: `cd example/macro-scheme && make test`（`testmacro.scm` を含む）。ルートの `make test` でも `example: macro-scheme` として実行されます。
+- 制限: 衛生マクロ (`define-syntax` / `syntax-rules`) は未対応です。特殊形式と同名のマクロは特殊形式が優先されます。`macroexpand` はトップレベルのマクロ呼び出しのみを繰り返し展開します。
+
+詳細は `example/macro-scheme/README.md` と `example/macro-scheme/macro-scheme使用手引書.md` を参照してください。
 
 ## 11. 追加機能（型付き規則・ディレクティブ・C 出力・Include・scaffold）
 

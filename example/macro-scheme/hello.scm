@@ -1,0 +1,13 @@
+(display "Hello, Scheme!")
+(newline)
+(define (fact n)
+  (if (= n 0) 1 (* n (fact (- n 1)))))
+(display (fact 5))
+(newline)
+(display (car '(a b c)))
+(newline)
+(display (cdr '(a b c)))
+(newline)
+(display (cons '(a b) '(c d)))
+(newline)
+
