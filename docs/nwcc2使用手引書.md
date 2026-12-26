@@ -1368,10 +1368,10 @@ REPL では、1 行の解析に失敗してもプロセスを終了させたく�
 cd example/macro-scheme
 make
 ./macro-scheme testmacro.scm
-make test          # hello / feats / inkey / tco / gc / testmacro
+make test          # hello / feats / inkey / tco / gc / testmacro / macro-examples
 ```
 
-`make test` は `testmacro.scm` でマクロ機能を確認し、ルートの `make test` では `example: macro-scheme` として同じテストが実行されます。`testall.scm` の出力は `tiny-scheme` と一致します。
+`make test` は `testmacro.scm` でマクロ機能を確認し、ルートの `make test` では `example: macro-scheme` として同じテストが実行されます。`testall.scm` の出力は `tiny-scheme` と一致します。`macro-examples.scm` には macro-scheme ならではの例題 11 本（`my-or`、`defrecord`、`macrolet`、`aif`、`while` など）を収録しています。
 
 制限: 衛生マクロ (`define-syntax` / `syntax-rules`) は未対応です。特殊形式と同名のマクロは定義できません（評価器が特殊形式を先に判定します）。`&environment` は `nil` を束縛するプレースホルダで、`&key` の未知キーワードは無視されます。
 
@@ -1521,7 +1521,7 @@ make -C example/tiny-scheme test
 make -C example/macro-scheme test
 ```
 
-`tiny-basic` の `make test` は `tiny-basic-compiler`（BASIC→C コンパイラ）経由のテストを実行します。インタプリタ本体のテストは `./tiny-basic tests/hello.bas` などで個別に実行できます。`tiny-scheme` は `hello.scm` / `feats.scm` / `inkey.scm` を実行します。`macro-scheme` は `testmacro.scm` でマクロ機能を検証します。詳しくは各 example の README を参照してください。
+`tiny-basic` の `make test` は `tiny-basic-compiler`（BASIC→C コンパイラ）経由のテストを実行します。インタプリタ本体のテストは `./tiny-basic tests/hello.bas` などで個別に実行できます。`tiny-scheme` は `hello.scm` / `feats.scm` / `inkey.scm` を実行します。`macro-scheme` は `testmacro.scm` でマクロ機能を検証し、`macro-examples.scm` は例題集です。詳しくは各 example の README を参照してください。
 
 ---
 

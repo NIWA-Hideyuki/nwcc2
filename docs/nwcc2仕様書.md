@@ -458,7 +458,7 @@ cat in.c
 
 - 実装: `ts_runtime.c` の `V_PROC` に `is_macro` フラグを追加し、`defmacro` / `define-macro` / `macrolet` を特殊形式として扱います。`ts_eval()` で特殊形式判定の後・関数適用の前に演算子がマクロなら未評価引数を束縛して本体を評価し、展開結果を同じ末尾位置で評価します。
 - ラムダリスト: `&optional` / `&rest` / `&body` / `&key` / `&aux` / `&whole` / `&environment` と分割代入に対応します。展開時の補助として `gensym` が接頭辞付きシンボルを生成できます。
-- テスト: `cd example/macro-scheme && make test`（`testmacro.scm` を含む）。ルートの `make test` でも `example: macro-scheme` として実行されます。
+- テスト: `cd example/macro-scheme && make test`（`testmacro.scm` と例題集 `macro-examples.scm` を含む）。ルートの `make test` でも `example: macro-scheme` として実行されます。
 - 制限: 衛生マクロ (`define-syntax` / `syntax-rules`) は未対応です。特殊形式と同名のマクロは特殊形式が優先されます。`macroexpand` はトップレベルのマクロ呼び出しのみを繰り返し展開します。
 
 詳細は `example/macro-scheme/README.md` と `example/macro-scheme/macro-scheme使用手引書.md` を参照してください。

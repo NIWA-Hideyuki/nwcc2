@@ -65,6 +65,8 @@ so tail-call optimization is preserved.
 - A macro cannot shadow a special form name (`if`, `when`, etc.); special
   forms take precedence.
 
+A set of 11 worked examples specific to macro-scheme is in `macro-examples.scm` (run `./macro-scheme macro-examples.scm`).
+
 See [macro-scheme使用手引書.en.md](macro-scheme使用手引書.en.md) for details.
 
 ## Games

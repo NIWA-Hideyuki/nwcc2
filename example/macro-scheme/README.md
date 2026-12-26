@@ -53,6 +53,8 @@ REPL では括弧が閉じるまで行を読み足すため、複数行の `defi
 - 衛生マクロ（`define-syntax` / `syntax-rules`）は未対応です。変数捕獲は Common Lisp と同様に `gensym` で回避してください。
 - 特殊形式と同名のマクロは定義できません（`if` や `when` などは特殊形式が優先されます）。
 
+例題集: `macro-examples.scm` に macro-scheme ならではの例題を 11 本収録しています（`./macro-scheme macro-examples.scm` で実行）。
+
 詳細は [macro-scheme使用手引書.md](macro-scheme使用手引書.md) を参照してください。
 
 ## Games

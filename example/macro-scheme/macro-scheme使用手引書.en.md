@@ -298,7 +298,23 @@ Both operate on the head macro call only. `macroexpand` repeats while the head
 of the result is again a macro, but it does not expand inside special forms
 such as `if`.
 
-### 6.7 Limitations
+### 6.7 Example exercises
+
+`macro-examples.scm` contains 11 worked examples specific to macro-scheme. Run it with `./macro-scheme macro-examples.scm`; each exercise includes the problem, the solution, and the expected output as comments.
+
+1. `my-when` — `&body` and quasiquote
+2. `my-or` — recursive expansion, short-circuit evaluation, `gensym`
+3. `swap!` / `inc!` — macros that update a place
+4. `dolist` — destructuring, `&body`, and loop generation
+5. `defrecord` — a macro that generates a bundle of `define`s
+6. `macrolet` — lexically scoped local macros
+7. `debug-print` — `&key` and `&optional`
+8. `def-const-macro` / `def-alias` — a macro that defines macros
+9. `aif` — intentional variable capture (unhygienic macro)
+10. `while` — a control-structure macro in tail position
+11. `macroexpand-1` / `macroexpand` — inspecting expansions
+
+### 6.8 Limitations
 
 - Hygienic macros (`define-syntax` / `syntax-rules`) are not supported.
 - A macro cannot have the same name as a special form. The evaluator checks
@@ -378,5 +394,5 @@ such as `if`.
 - `ts_parser.c` / `ts_parser.h`: token matchers and AST-building actions
 - `nwcclex.c`, `nwcc.h`, `nwcclex.h`, `nwcc_rt.h`: nwcc2 generated runtime / reusable headers
 - `Makefile`: build and tests
-- `hello.scm`, `testall.scm`, `testmacro.scm`, `feats.scm`, `inkey.scm`, `tco.scm`, `gc.scm`: samples and tests
+- `hello.scm`, `testall.scm`, `testmacro.scm`, `macro-examples.scm`, `feats.scm`, `inkey.scm`, `tco.scm`, `gc.scm`: samples and tests (`macro-examples.scm` is the exercise collection)
 - `games/`: games and `shooter.md`

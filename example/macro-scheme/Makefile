@@ -33,3 +33,4 @@ test: macro-scheme
 	./macro-scheme tco.scm
 	./macro-scheme gc.scm
 	./macro-scheme testmacro.scm
+	./macro-scheme macro-examples.scm

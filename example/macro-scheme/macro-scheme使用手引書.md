@@ -260,7 +260,23 @@ Scheme 風の構文も受け付けます。
 
 どちらも先頭のマクロ呼び出しだけを対象にします。`macroexpand` は展開結果の先頭が再びマクロである間繰り返しますが、`if` など特殊形式の内部までは展開しません。
 
-### 6.7 制限
+### 6.7 例題集
+
+`macro-examples.scm` に macro-scheme ならではの例題を 11 個収録しています。`./macro-scheme macro-examples.scm` で実行でき、各例題は問題・解答・実行結果のコメント付きです。
+
+1. `my-when` — `&body` と quasiquote
+2. `my-or` — 再帰展開・短絡評価・`gensym`
+3. `swap!` / `inc!` — 代入先を操作するマクロ
+4. `dolist` — 分割代入・`&body`・ループ生成
+5. `defrecord` — マクロが `define` の束を生成する
+6. `macrolet` — レキシカルなローカルマクロ
+7. `debug-print` — `&key` と `&optional`
+8. `def-const-macro` / `def-alias` — マクロがマクロを定義する
+9. `aif` — 意図的な変数捕獲（非衛生マクロ）
+10. `while` — 制御構造マクロと末尾位置
+11. `macroexpand-1` / `macroexpand` による展開の確認
+
+### 6.8 制限
 
 - 衛生マクロ（`define-syntax` / `syntax-rules`）はサポートされません。
 - 特殊形式と同名のマクロは定義できません。評価器は特殊形式の名前をマクロより先に判定するため、`if` や `when` などの名前で `defmacro` しても特殊形式が優先されます。
@@ -332,5 +348,5 @@ Scheme 風の構文も受け付けます。
 - `ts_parser.c` / `ts_parser.h`: トークンマッチャと AST 構築アクション
 - `nwcclex.c`, `nwcc.h`, `nwcclex.h`, `nwcc_rt.h`: nwcc2 生成ランタイム / 再利用ヘッダ
 - `Makefile`: ビルドとテスト
-- `hello.scm`, `testall.scm`, `testmacro.scm`, `feats.scm`, `inkey.scm`, `tco.scm`, `gc.scm`: サンプル / テスト
+- `hello.scm`, `testall.scm`, `testmacro.scm`, `macro-examples.scm`, `feats.scm`, `inkey.scm`, `tco.scm`, `gc.scm`: サンプル / テスト（`macro-examples.scm` は例題集）
 - `games/`: ゲームと `shooter.md`
